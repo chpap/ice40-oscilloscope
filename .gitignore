@@ -1,0 +1,6 @@
+build/
+*.asc
+*.bin
+*.blif
+*.json
+*.rpt
