@@ -32,3 +32,17 @@ set_io vga_vs H2
 # Timing constraints for nextpnr: board oscillator and the divided 25 MHz pixel clock
 set_frequency CLK100MHz 100
 set_frequency clk 25
+
+# iCE40-ADC module (ADC08100) on the 34-pin GPIO bus, SEL1 jumper (default).
+# D0..D7 = PIO3_00..PIO3_07, ADC_CLK = PIO3_08, OE = PIO3_09.
+# Bus pin -> FPGA ball from the iCE40HX8K-EVB Rev B1 and iCE40-ADC Rev A netlists.
+set_io adc_d[0] E4   # bus pin 5
+set_io adc_d[1] B2   # bus pin 7
+set_io adc_d[2] F5   # bus pin 9
+set_io adc_d[3] B1   # bus pin 11
+set_io adc_d[4] C1   # bus pin 13
+set_io adc_d[5] C2   # bus pin 15
+set_io adc_d[6] F4   # bus pin 17
+set_io adc_d[7] D2   # bus pin 19
+set_io adc_clk  G5   # bus pin 21
+set_io adc_oe_n D1   # bus pin 23 (SEL1, buffer OE, active low)

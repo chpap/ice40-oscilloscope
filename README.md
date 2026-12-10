@@ -1,8 +1,23 @@
 # ice40-oscilloscope
 
 A VGA oscilloscope for the **Olimex iCE40HX8K-EVB** (iCE40HX8K-CT256) with the
-**iCE40-IO** add-on board providing the VGA connector. Output is 640x480 @ 60 Hz,
+**iCE40-IO** add-on board providing the VGA connector and the **iCE40-ADC**
+module (TI ADC08100, 8 bit, 100 MS/s) as the input. Output is 640x480 @ 60 Hz,
 3 bits per colour.
+
+## ADC08100 wiring
+
+| Signal | EVB bus pin | FPGA pin | Ball |
+|--------|-------------|----------|------|
+| D0..D7 | 5, 7 ... 19 | PIO3_00..PIO3_07 | E4 B2 F5 B1 C1 C2 F4 D2 |
+| ADC_CLK | 21 | PIO3_08 | G5 |
+| buffer OE (SEL1 jumper, active low) | 23 | PIO3_09 | D1 |
+
+The ADC is clocked at 100 MHz, forwarded from the FPGA through a DDR output
+cell. Data is captured in the IO cells on the falling edge of the 100 MHz clock,
+which is where the ADC08100's output (tOD 8.5 ns max + buffer) is stable. If
+the trace shows sparkle or wrong bits on hardware, set `SAMPLE_NEGEDGE = 0` in
+`rtl/adc08100.v`.
 
 ## References
 
@@ -21,7 +36,8 @@ board/ice40hx8k-evb.pcf   pins (EVB + iCE40-IO VGA) and clock constraints
 rtl/top.v                 clocking, controls, rendering
 rtl/vga_timing.v          640x480@60 sync generator
 rtl/scope_capture.v       triggered capture into a ping-pong BRAM buffer
-rtl/test_signal.v         internal test waveform (stand-in for an ADC)
+rtl/adc08100.v            ADC08100 clock forwarding and data capture
+rtl/test_signal.v         internal test waveform (`make USE_ADC=0`)
 rtl/button.v              button sync/debounce
 ```
 
@@ -29,12 +45,12 @@ rtl/button.v              button sync/debounce
 
 | Control | Function |
 |---------|----------|
-| BUT1 | next timebase: one sample every 1, 2, 4 ... 128 pixel clocks (25 MHz down to ~195 kS/s) |
+| BUT1 | next timebase: 100 MS/s divided by 1, 2, 4 ... 32768 (down to ~3 kS/s), then wraps |
 | BUT2 | run / hold (trace turns yellow while held) |
 | LED1 | on when locked to a real trigger, off when auto-triggering |
 | LED2 | on while running |
 
-Trigger is rising edge at mid-scale (128); with no trigger for ~170 ms it auto-triggers.
+Trigger is rising edge at mid-scale (128); with no trigger for ~335 ms it auto-triggers.
 
 ## Build
 
@@ -55,5 +71,4 @@ make YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-ice40 ICEPACK=yowasp-icepack
 
 ## Next steps
 
-- Replace `rtl/test_signal.v` with an ADC interface on the EVB's 34-pin bus.
 - Trigger level / slope controls (e.g. via the PS/2 port on iCE40-IO).
