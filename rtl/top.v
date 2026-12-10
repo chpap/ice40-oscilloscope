@@ -6,11 +6,17 @@
 // Screen layout (64x48 px graticule, green trace on black, dim grid) follows
 // ricsrdocasro/FPGA-Oscilloscope.
 //
-//   BUT1 : next timebase (sample every 1, 2, 4 ... 128 pixel clocks)
+// Signal input: ADC08100 on the Olimex iCE40-ADC module (100 MS/s, 8 bit),
+// plugged into the EVB's 34-pin bus. Set USE_ADC = 0 to use the internal test
+// waveform instead.
+//
+//   BUT1 : next timebase (100 MS/s divided by 1, 2, 4 ... 32768, then wraps)
 //   BUT2 : run / hold
 //   LED1 : on when the trace is locked to a real trigger (off = auto-trigger)
 //   LED2 : on while running
-module top (
+module top #(
+    parameter USE_ADC = 1
+) (
     input  wire       CLK100MHz,
     input  wire       BUT1,
     input  wire       BUT2,
@@ -20,7 +26,10 @@ module top (
     output reg  [2:0] vga_g,
     output reg  [2:0] vga_b,
     output reg        vga_hs,
-    output reg        vga_vs
+    output reg        vga_vs,
+    output wire       adc_clk,
+    output wire       adc_oe_n,
+    input  wire [7:0] adc_d
 );
     // ---- Clock: 100 MHz / 4 = 25 MHz pixel clock, as in the Olimex VGA demo ----
     reg [1:0] clk_div = 0;
@@ -37,21 +46,40 @@ module top (
     button u_but1 (.clk(clk), .btn_n(BUT1), .pressed(but1_p));
     button u_but2 (.clk(clk), .btn_n(BUT2), .pressed(but2_p));
 
-    reg [2:0] timebase = 0;
+    reg [3:0] timebase = 0;
     reg       run = 1'b1;
     always @(posedge clk) begin
-        if (but1_p) timebase <= timebase + 3'd1;
+        if (but1_p) timebase <= timebase + 4'd1;
         if (but2_p) run <= ~run;
     end
 
-    // ---- Signal source (replace with ADC interface) and timebase ----
-    wire [7:0] sample;
-    test_signal u_sig (.clk(clk), .sample(sample));
+    // ---- Sample clock domain: 100 MHz straight from the oscillator ----
+    wire s_clk = CLK100MHz;
+    reg [1:0] s_rst_sync = 2'b11;
+    always @(posedge s_clk) s_rst_sync <= {s_rst_sync[0], rst};
+    wire s_rst = s_rst_sync[1];
 
-    reg [6:0] dec_cnt = 0;
-    always @(posedge clk) dec_cnt <= dec_cnt + 7'd1;
-    wire [6:0] dec_mask = (7'd1 << timebase) - 7'd1;
-    wire sample_en = (dec_cnt & dec_mask) == 7'd0;
+    wire [7:0] adc_sample, test_sample;
+    adc08100 u_adc (
+        .clk(s_clk), .adc_clk(adc_clk), .adc_oe_n(adc_oe_n),
+        .adc_d(adc_d), .sample(adc_sample)
+    );
+    test_signal u_sig (.clk(s_clk), .sample(test_sample));
+    wire [7:0] sample = USE_ADC ? adc_sample : test_sample;
+
+    // Timebase: keep one sample every 2^timebase clocks. timebase changes
+    // rarely, so a 2-FF synchroniser per bit is fine (worst case one odd capture).
+    reg [3:0] tb_s1 = 0, tb_s = 0;
+    always @(posedge s_clk) begin tb_s1 <= timebase; tb_s <= tb_s1; end
+    reg [14:0] dec_cnt = 0;
+    always @(posedge s_clk) dec_cnt <= dec_cnt + 15'd1;
+    wire [14:0] dec_mask = (15'd1 << tb_s) - 15'd1;
+    reg sample_en = 1'b0;
+    reg [7:0] sample_d = 0;
+    always @(posedge s_clk) begin
+        sample_en <= (dec_cnt & dec_mask) == 15'd0;
+        sample_d  <= sample;
+    end
 
     // ---- VGA timing ----
     wire [9:0] hcount, vcount;
@@ -65,9 +93,10 @@ module top (
     wire [7:0] rd_data;
     wire       triggered;
     scope_capture u_cap (
-        .clk(clk), .rst(rst), .sample(sample), .sample_en(sample_en),
-        .run(run), .trig_level(8'd128), .frame_start(frame_start),
-        .rd_addr(hcount), .rd_data(rd_data), .triggered(triggered)
+        .s_clk(s_clk), .s_rst(s_rst), .sample(sample_d), .sample_en(sample_en),
+        .run(run), .trig_level(8'd128), .triggered(triggered),
+        .p_clk(clk), .frame_start(frame_start),
+        .rd_addr(hcount), .rd_data(rd_data)
     );
 
     assign LED1 = triggered;

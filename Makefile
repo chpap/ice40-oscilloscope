@@ -9,6 +9,9 @@ DEVICE  = hx8k
 PACKAGE = ct256
 SRC     = $(wildcard rtl/*.v)
 BUILD   = build
+# USE_ADC=0 builds with the internal test waveform instead of the iCE40-ADC module
+# (run `make clean` when switching).
+USE_ADC ?= 1
 
 YOSYS   ?= yosys
 NEXTPNR ?= nextpnr-ice40
@@ -20,7 +23,7 @@ all: $(BUILD)/$(PROJ).bin
 
 $(BUILD)/$(PROJ).json: $(SRC)
 	@mkdir -p $(BUILD)
-	$(YOSYS) -q -l $(BUILD)/yosys.log -p 'synth_ice40 -top $(TOP) -json $@' $(SRC)
+	$(YOSYS) -q -l $(BUILD)/yosys.log -p 'read_verilog $(SRC); chparam -set USE_ADC $(USE_ADC) $(TOP); synth_ice40 -top $(TOP) -json $@'
 
 $(BUILD)/$(PROJ).asc: $(BUILD)/$(PROJ).json $(PIN_DEF)
 	$(NEXTPNR) --$(DEVICE) --package $(PACKAGE) --json $< --pcf $(PIN_DEF) --asc $@
