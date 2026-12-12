@@ -108,21 +108,73 @@ make view                 # live VGA window while the testbench runs
 presses on BUT1 and BUT2, and the shared ADC/DAC bus through models of the
 ADC08100 + 74ALVC244 and the 74ACT244 + THS5641A. The DAC output is looped
 back to the ADC input. It checks the VGA sync timing, that a trace is drawn,
-LED1/LED2, run/hold colours, all 16 timebases and their sample rates,
-auto-trigger, bus turnaround (no contention), DAC setup/hold and the values
-sent to the DAC, and ends with PASS or FAIL. The full run is about 67 ms of
-simulated time (four VGA frames) and takes a few minutes; the button
-debounce and auto-trigger timeouts are shortened through generics.
+LED1/LED2, run/hold colours, auto-trigger, bus turnaround (no contention),
+DAC setup/hold and the values sent to the DAC, and ends with PASS or FAIL.
+The full run is about 67 ms of simulated time (four VGA frames) and takes
+2 to 5 minutes; the button debounce and auto-trigger timeouts are shortened
+through generics. The testbench only looks at the FPGA pins (no VHDL-2008
+external names, which crash GHDL's LLVM backend), so the timebase steps are
+not self-checked: look at `dut/timebase` and the ADC clock in the waveform.
 
 The waveform holds the signals listed in `sim/waves.opt` (the 100 MHz clocks
-are left out), about 280 MB for the full run; `make sim WAVE_OPT=` writes every signal, about 50 MB per
-simulated millisecond.
+are left out), about 280 MB for the full run; `make sim WAVE_OPT=` writes
+every signal, about 50 MB per simulated millisecond.
+
+### GHDL
+
+Any GHDL 4.x or newer with VHDL-2008 works, with the mcode or the LLVM/GCC
+backend. GHDL runs inside `build/sim`; with LLVM/GCC the testbench
+executable and object files are left there and run directly.
+
+- Debian/Ubuntu: `sudo apt install ghdl` (mcode) or `ghdl-llvm`.
+- macOS: the Homebrew cask is disabled; use the
+  macOS build from the [GHDL releases](https://github.com/ghdl/ghdl/releases)
+  (LLVM backend) or
+  [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build), then
+  `make sim GHDL=/path/to/bin/ghdl` if it is not on the PATH.
+- Tested with GHDL 4.1 (mcode and LLVM) and GHDL 6.0.0 (LLVM).
+
+### Live VGA window
 
 `make view` streams the picture through a named pipe to `sim/vga_view.py`,
-which needs PyGObject with GTK 3 (`sudo apt install python3-gi
-gir1.2-gtk-3.0`). The window updates line by line, so a frame takes about
-as long as 17 ms of simulation (roughly a minute). Closing the window stops
-the simulation.
+which needs PyGObject with GTK 3 or GTK 4. The window updates line by line,
+so a frame takes about as long as 17 ms of simulation (roughly 30 s to a
+minute). Closing the window stops the simulation.
+
+`make view` first looks for a Python that can open the window: `PYTHON`
+(default `python3`), then Homebrew's `python3`, the other `python3*` on the
+PATH, and those in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. If none can, it stops
+with the install steps. `python3 sim/vga_view.py --check` tells you whether a
+given Python is ready.
+
+Install for your system:
+
+- macOS (Homebrew):
+
+  ```sh
+  brew install pygobject3 gtk+3          # or gtk4
+  make view PYTHON=$(brew --prefix)/bin/python3
+  ```
+
+  `pygobject3` installs the `gi` module for Homebrew's Python (not Apple's
+  `/usr/bin/python3`) and pulls in `gobject-introspection`, which holds the
+  GLib and cairo typelibs. `Typelib file for namespace 'cairo'` means it is
+  missing: `brew install gobject-introspection`.
+- macOS with pip (a venv or a python.org Python):
+
+  ```sh
+  brew install gtk+3 gobject-introspection cairo pkgconf
+  pip install PyGObject
+  ```
+
+  If the typelibs are not found, set
+  `GI_TYPELIB_PATH=$(brew --prefix)/lib/girepository-1.0`.
+- Debian/Ubuntu: `sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-freedesktop`
+  (or `gir1.2-gtk-4.0`). `gir1.2-freedesktop` holds the cairo typelib.
+- Fedora: `sudo dnf install python3-gobject gtk3`
+- Arch: `sudo pacman -S python-gobject gtk3`
+
+`VGA_VIEW_GTK=4 make view` prefers GTK 4 when both are installed.
 
 ## Next steps
 

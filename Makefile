@@ -56,34 +56,46 @@ prog: $(BUILD)/$(PROJ).bin
 #             Open it with `gtkwave waves/tb_top.ghw`. The signals written are
 #             listed in sim/waves.opt.
 # `make view` runs the same testbench with a live VGA screen (sim/vga_view.py,
-#             GTK 3 via PyGObject) fed through a named pipe. No waveform.
+#             GTK 3 or 4 via PyGObject) fed through a named pipe. No waveform.
+#             It looks for a Python that has PyGObject (PYTHON first, then
+#             Homebrew and system ones) and prints install steps if none has.
 # USE_ADC / USE_DAC select the same variants as the build.
 # STOP_TIME=5ms ends the run early (the full self-check takes ~67 ms of
 # simulated time, a few minutes). WAVE_OPT= (empty) dumps every signal.
+# Works with every GHDL backend: GHDL runs inside build/sim, so the LLVM/GCC
+# backends leave their executable and object files there, and that executable
+# is run directly when it exists (mcode has none and uses `ghdl -r`).
 SIM_DIR  = $(BUILD)/sim
 SIM_SRC  = sim/sb_io.vhd $(SRC) sim/tb_top.vhd
 SIM_TOP  = tb_top
+SIM_FLAGS = --std=08
 WAVE    ?= ghw
 WAVES    = waves
 WAVE_OPT ?= sim/waves.opt
 STOP_TIME ?=
-SIM_RUN  = $(GHDL) -r --std=08 --workdir=$(SIM_DIR) $(SIM_TOP) --ieee-asserts=disable-at-0 \
-           -gUSE_ADC=$(USE_ADC) -gUSE_DAC=$(USE_DAC) $(if $(STOP_TIME),--stop-time=$(STOP_TIME))
+SIM_OPTS = --ieee-asserts=disable-at-0 -gUSE_ADC=$(USE_ADC) -gUSE_DAC=$(USE_DAC) \
+           $(if $(STOP_TIME),--stop-time=$(STOP_TIME))
+sim_run  = cd $(SIM_DIR) && if [ -x ./$(SIM_TOP) ]; then exec ./$(SIM_TOP) $(SIM_OPTS) $(1); \
+           else exec $(GHDL) -r $(SIM_FLAGS) $(SIM_TOP) $(SIM_OPTS) $(1); fi
 
 $(SIM_DIR)/$(SIM_TOP).stamp: $(SIM_SRC)
 	@mkdir -p $(SIM_DIR)
-	$(GHDL) -a --std=08 --workdir=$(SIM_DIR) $(SIM_SRC)
-	$(GHDL) -e --std=08 --workdir=$(SIM_DIR) $(SIM_TOP)
+	rm -f $(SIM_DIR)/$(SIM_TOP)
+	cd $(SIM_DIR) && $(GHDL) -a $(SIM_FLAGS) $(abspath $(SIM_SRC))
+	cd $(SIM_DIR) && $(GHDL) -e $(SIM_FLAGS) $(SIM_TOP)
 	@touch $@
 
 sim: $(SIM_DIR)/$(SIM_TOP).stamp
 	@mkdir -p $(WAVES)
-	$(SIM_RUN) $(if $(WAVE_OPT),--read-wave-opt=$(WAVE_OPT)) --$(if $(filter vcd,$(WAVE)),vcd,wave)=$(WAVES)/$(SIM_TOP).$(WAVE)
+	$(call sim_run,$(if $(WAVE_OPT),--read-wave-opt=$(abspath $(WAVE_OPT))) \
+	  --$(if $(filter vcd,$(WAVE)),vcd,wave)=$(abspath $(WAVES))/$(SIM_TOP).$(WAVE))
 
 view: $(SIM_DIR)/$(SIM_TOP).stamp
-	@rm -f $(SIM_DIR)/vga.fifo && mkfifo $(SIM_DIR)/vga.fifo
-	$(PYTHON) sim/vga_view.py $(SIM_DIR)/vga.fifo & \
-	$(SIM_RUN) -gVGA_OUT=$(SIM_DIR)/vga.fifo; status=$$?; wait; exit $$status
+	@py=`$(PYTHON) sim/vga_view.py --find-python` || exit 1; \
+	fifo=$(abspath $(SIM_DIR))/vga.fifo; rm -f $$fifo && mkfifo $$fifo || exit 1; \
+	( $(call sim_run,-gVGA_OUT=$$fifo) ) & sim=$$!; \
+	"$$py" sim/vga_view.py $$fifo; view=$$?; \
+	kill $$sim 2>/dev/null; wait $$sim; exit $$view
 
 clean:
 	rm -rf $(BUILD)
