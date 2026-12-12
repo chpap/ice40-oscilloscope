@@ -41,7 +41,7 @@ architecture rtl of scope_capture is
     signal s_frame, s_run : std_logic;
 
     -- buffer
-    signal mem         : mem_t;
+    signal mem         : mem_t := (others => (others => '0'));   -- iCE40 BRAM powers up as zeros
     signal state       : state_t := ARM;
     signal wr_bank     : std_logic := '0';
     signal disp_bank_s : std_logic := '1';                       -- s_clk domain

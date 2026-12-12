@@ -10,13 +10,15 @@ PIN_DEF = board/ice40hx8k-evb.pcf
 DEVICE  = hx8k
 PACKAGE = ct256
 # Analysis order matters for VHDL: entities before the units that instantiate them.
-SRC     = rtl/button.vhd rtl/vga_timing.vhd rtl/test_signal.vhd rtl/adc08100.vhd \
+SRC     = rtl/ice40_pkg.vhd rtl/button.vhd rtl/vga_timing.vhd rtl/test_signal.vhd rtl/adc_dac_bus.vhd \
           rtl/scope_capture.vhd rtl/top.vhd
 GHDL_FLAGS = --std=08 -Wno-binding
 BUILD   = build
 # USE_ADC=0 builds with the internal test waveform instead of the iCE40-ADC module
 # (run `make clean` when switching).
 USE_ADC ?= 1
+# USE_DAC=0 leaves the iCE40-DAC idle and samples the ADC on every 100 MHz clock.
+USE_DAC ?= 1
 
 YOSYS   ?= yosys
 GHDL_MODULE ?= -m ghdl
@@ -30,7 +32,7 @@ all: $(BUILD)/$(PROJ).bin
 $(BUILD)/$(PROJ).json: $(SRC)
 	@mkdir -p $(BUILD)
 	$(YOSYS) $(GHDL_MODULE) -q -l $(BUILD)/yosys.log \
-	  -p 'ghdl $(GHDL_FLAGS) -gUSE_ADC=$(USE_ADC) $(SRC) -e $(TOP); synth_ice40 -top $(TOP) -json $@'
+	  -p 'ghdl $(GHDL_FLAGS) -gUSE_ADC=$(USE_ADC) -gUSE_DAC=$(USE_DAC) $(SRC) -e $(TOP); synth_ice40 -top $(TOP) -json $@'
 
 $(BUILD)/$(PROJ).asc: $(BUILD)/$(PROJ).json $(PIN_DEF)
 	$(NEXTPNR) --$(DEVICE) --package $(PACKAGE) --json $< --pcf $(PIN_DEF) --asc $@

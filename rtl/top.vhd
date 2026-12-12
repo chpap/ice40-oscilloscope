@@ -14,13 +14,21 @@
 --   LED1 : on when the trace is locked to a real trigger (off = auto-trigger)
 --   LED2 : on while running
 --
+-- Output: with USE_DAC = 1 the internal test waveform is also sent to the
+-- Olimex iCE40-DAC (THS5641A), which shares D0..D7 with the ADC; the bus is
+-- time-shared every 25 MHz period (see adc_dac_bus.vhd).
+--
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity top is
     generic (
-        USE_ADC : natural := 1
+        USE_ADC : natural := 1;
+        USE_DAC : natural := 1;
+        -- shortened by the testbench to keep simulations short
+        BTN_LOCKOUT_BITS : positive := 18;   -- button debounce, 2^18 pixel clocks ~ 10 ms
+        AUTO_BITS        : positive := 25    -- auto-trigger after 2^25 sample clocks ~ 335 ms
     );
     port (
         CLK100MHz : in  std_logic;
@@ -36,7 +44,7 @@ entity top is
         adc_clk   : out std_logic;
         adc_oe_n  : out std_logic;
         dac_clk   : out std_logic;
-        adc_d     : inout  std_logic_vector(7 downto 0)
+        adc_d     : inout std_logic_vector(7 downto 0)   -- shared ADC / DAC data bus
     );
 end entity;
 
@@ -65,7 +73,6 @@ architecture rtl of top is
     signal hcount, vcount : unsigned(9 downto 0);
     signal de, hs, vs, frame_start : std_logic;
     signal rd_data   : unsigned(7 downto 0);
-    signal dac_data   : unsigned(7 downto 0);
     signal triggered : std_logic;
     signal x1, y1    : unsigned(9 downto 0) := (others => '0');
     signal de1, hs1, vs1 : std_logic := '0';
@@ -73,7 +80,6 @@ architecture rtl of top is
     signal y_cur, y_lo, y_hi : unsigned(9 downto 0);
     signal y_last    : unsigned(9 downto 0) := (others => '0');
     signal trace, grid_v, grid_h, grid, axis : std_logic;
-    signal adc_oe_n_q, adc_oe_n_r : std_logic := '0';
 begin
     -- ---- Clock: 100 MHz / 4 = 25 MHz pixel clock, as in the Olimex VGA demo ----
     process (CLK100MHz)
@@ -91,24 +97,13 @@ begin
         if rising_edge(clk) then
             if rst = '1' then
                 rst_cnt <= rst_cnt + 1;
-    -- send to DAC. Disable ADC temporarily	
-		adc_oe_n_r <= '1';
-		-- TODO change adc_d from input to output
-		dac_clk <= '0';
-		adc_d <= test_sample;
-		dac_clk <= '1';
-
-		adc_oe_n_r <= '0';
-
             end if;
         end if;
     end process;
 
     -- ---- Buttons ----
-    u_but1 : entity work.button port map (clk => clk, btn_n => BUT1, pressed => but1_p);
-    u_but2 : entity work.button port map (clk => clk, btn_n => BUT2, pressed => but2_p);
-
-    adc_oe_n <= adc_oe_n_q or adc_oe_n_r;
+    u_but1 : entity work.button generic map (LOCKOUT_BITS => BTN_LOCKOUT_BITS) port map (clk => clk, btn_n => BUT1, pressed => but1_p);
+    u_but2 : entity work.button generic map (LOCKOUT_BITS => BTN_LOCKOUT_BITS) port map (clk => clk, btn_n => BUT2, pressed => but2_p);
 
     process (clk)
     begin
@@ -132,10 +127,14 @@ begin
     end process;
     s_rst <= s_rst_sync(1);
 
-    u_adc : entity work.adc08100
+    -- ADC in and DAC out on the shared bus. clk_div gives the position in the
+    -- 25 MHz pixel period, so the bus is turned around once per pixel clock.
+    u_bus : entity work.adc_dac_bus
+        generic map (USE_DAC => USE_DAC /= 0)
         port map (
-            clk => s_clk, adc_clk => adc_clk, adc_oe_n => adc_oe_n_q,
-            adc_d => adc_d, sample => adc_sample
+            clk => s_clk, phase => clk_div, bus_d => adc_d,
+            adc_clk => adc_clk, adc_oe_n => adc_oe_n, dac_clk => dac_clk,
+            dac_data => test_sample, sample => adc_sample
         );
     u_sig : entity work.test_signal port map (clk => s_clk, sample => test_sample);
     sample <= adc_sample when USE_ADC /= 0 else test_sample;
@@ -167,6 +166,7 @@ begin
 
     -- ---- Capture ----
     u_cap : entity work.scope_capture
+        generic map (AUTO_BITS => AUTO_BITS)
         port map (
             s_clk => s_clk, s_rst => s_rst, sample => sample_d, sample_en => sample_en,
             run => run, trig_level => to_unsigned(128, 8), triggered => triggered,
