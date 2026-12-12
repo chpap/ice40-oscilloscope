@@ -3,7 +3,7 @@
 A VGA oscilloscope for the **Olimex iCE40HX8K-EVB** (iCE40HX8K-CT256) with the
 **iCE40-IO** add-on board providing the VGA connector and the **iCE40-ADC**
 module (TI ADC08100, 8 bit, 100 MS/s) as the input. The internal test waveform
-is also sent to an **iCE40-DAC** module (TI THS5641A) on the same bus. Output is 640x480 @ 60 Hz,
+(a sine sweeping 200 kHz .. 3.2 MHz and back, see below) is also sent to an **iCE40-DAC** module (TI THS5641A) on the same bus. Output is 640x480 @ 60 Hz,
 3 bits per colour.
 
 ## ADC08100 wiring
@@ -31,6 +31,17 @@ driven window, and the bus goes back to the ADC. The ADC is therefore read at
 diagram is in `rtl/adc_dac_bus.vhd`. `make USE_DAC=0` leaves the DAC idle
 and reads the ADC at 100 MS/s. Cabling the DAC output to the ADC input shows
 the test waveform through both converters.
+
+## Test waveform
+
+`rtl/test_signal.vhd` makes a pure sine (128 +- 100 on the 8-bit scale) from a
+24-bit phase accumulator and a 1024-entry sine table in block RAM, at one
+sample per 100 MHz clock. Its frequency sweeps exponentially from 200 kHz up
+to 3.2 MHz and back down (about 1.9 s each way, 3.7 s per cycle): at the
+fastest timebase the screen shows from 1.3 to 20 periods. It is shown
+directly with `make USE_ADC=0` and sent to the DAC with `USE_DAC=1`. The
+sweep speed is the `SWEEP_BITS` generic of `top` (one step every
+2^SWEEP_BITS clocks, each step changes the frequency by 1/4096).
 
 ## References
 
@@ -109,10 +120,12 @@ presses on BUT1 and BUT2, and the shared ADC/DAC bus through models of the
 ADC08100 + 74ALVC244 and the 74ACT244 + THS5641A. The DAC output is looped
 back to the ADC input. It checks the VGA sync timing, that a trace is drawn,
 LED1/LED2, run/hold colours, auto-trigger, bus turnaround (no contention),
-DAC setup/hold and the values sent to the DAC, and ends with PASS or FAIL.
+DAC setup/hold and the values sent to the DAC (a sine that must sweep its
+whole 200 kHz .. 3.2 MHz range), and ends with PASS or FAIL.
 The full run is about 67 ms of simulated time (four VGA frames) and takes
 2 to 5 minutes; the button debounce and auto-trigger timeouts are shortened
-through generics. The testbench only looks at the FPGA pins (no VHDL-2008
+through generics, and the test sine sweeps 64 times faster (up and down in
+58 ms), so `make view` shows a different frequency in every frame. The testbench only looks at the FPGA pins (no VHDL-2008
 external names, which crash GHDL's LLVM backend), so the timebase steps are
 not self-checked: look at `dut/timebase` and the ADC clock in the waveform.
 
