@@ -110,12 +110,12 @@ ADC08100 + 74ALVC244 and the 74ACT244 + THS5641A. The DAC output is looped
 back to the ADC input. It checks the VGA sync timing, that a trace is drawn,
 LED1/LED2, run/hold colours, all 16 timebases and their sample rates,
 auto-trigger, bus turnaround (no contention), DAC setup/hold and the values
-sent to the DAC, and ends with PASS or FAIL. The full run is about 70 ms of
+sent to the DAC, and ends with PASS or FAIL. The full run is about 67 ms of
 simulated time (four VGA frames) and takes a few minutes; the button
 debounce and auto-trigger timeouts are shortened through generics.
 
 The waveform holds the signals listed in `sim/waves.opt` (the 100 MHz clocks
-are left out); `make sim WAVE_OPT=` writes every signal, about 50 MB per
+are left out), about 280 MB for the full run; `make sim WAVE_OPT=` writes every signal, about 50 MB per
 simulated millisecond.
 
 `make view` streams the picture through a named pipe to `sim/vga_view.py`,

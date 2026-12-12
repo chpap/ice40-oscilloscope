@@ -58,7 +58,7 @@ prog: $(BUILD)/$(PROJ).bin
 # `make view` runs the same testbench with a live VGA screen (sim/vga_view.py,
 #             GTK 3 via PyGObject) fed through a named pipe. No waveform.
 # USE_ADC / USE_DAC select the same variants as the build.
-# STOP_TIME=5ms ends the run early (the full self-check takes ~70 ms of
+# STOP_TIME=5ms ends the run early (the full self-check takes ~67 ms of
 # simulated time, a few minutes). WAVE_OPT= (empty) dumps every signal.
 SIM_DIR  = $(BUILD)/sim
 SIM_SRC  = sim/sb_io.vhd $(SRC) sim/tb_top.vhd

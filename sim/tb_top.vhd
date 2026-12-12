@@ -5,8 +5,8 @@
 --   adc_d      shared bus: an ADC08100 + 74ALVC244 model drives it while
 --              adc_oe_n = 0; a 74ACT244 + THS5641A model latches it on dac_clk.
 --              The analog input of the ADC is the DAC output (loopback, like a
---              cable from the DAC BNC to the ADC input), or a constant level
---              while the auto-trigger is tested.
+--              cable from the DAC BNC to the ADC input; a triangle with
+--              USE_DAC = 0), or a constant level while the auto-trigger is tested.
 --   BUT1/BUT2  bouncy presses: each must count exactly once.
 -- Checks: VGA sync timing, trace pixels on screen, LED1 (trigger) and LED2
 -- (run), run/hold colour, timebase stepping and wrap (BUT1) with the matching
@@ -103,8 +103,24 @@ begin
         );
 
     ---------------------------------------------------------------- models
-    -- ADC input: the DAC output (loopback), or a constant level.
-    analog <= to_unsigned(100, 8) when use_const else dac_val;
+    -- ADC input: the DAC output (loopback), a triangle when the DAC is off,
+    -- or a constant level.
+    process (clk100)
+        variable ramp : unsigned(9 downto 0) := (others => '0');   -- ~98 kHz triangle
+    begin
+        if rising_edge(clk100) then
+            ramp := ramp + 1;
+        end if;
+        if use_const then
+            analog <= to_unsigned(100, 8);
+        elsif USE_DAC /= 0 then
+            analog <= dac_val;
+        elsif ramp(9) = '1' then
+            analog <= 40 + (not ramp(8 downto 1));
+        else
+            analog <= 40 + ramp(8 downto 1);
+        end if;
+    end process;
 
     -- ADC08100: samples on the CLK falling edge, data out 2.5 clocks later,
     -- tOD after the rising edge.
@@ -359,7 +375,7 @@ begin
         -- 2. BUT2: hold, then run again.
         press(but2);
         check(led2 = '0', "LED2 should turn off on hold");
-        wait for 100 us;                       -- a few lines of yellow trace
+        wait for 8 ms;                         -- half a frame of yellow trace
         press(but2);
         check(led2 = '1', "LED2 should turn back on");
 
@@ -369,26 +385,40 @@ begin
             press(but1);
             check(timebase = tb_exp, "timebase " & integer'image(to_integer(timebase))
                   & " after press " & integer'image(i) & ", expected " & integer'image(to_integer(tb_exp)));
-            wait until rising_edge(sample_en);
-            wait until falling_edge(sample_en);
-            t0 := now;
-            wait until falling_edge(sample_en);
-            check(now - t0 = 2**to_integer(timebase) * T_CLK,
-                  "sample interval " & time'image(now - t0) & " at timebase " & integer'image(to_integer(timebase)));
+            wait for 100 ns;                    -- timebase reaches the sample clock domain
+            if timebase = 0 then
+                -- every clock is a sample: sample_en stays high
+                for k in 1 to 8 loop
+                    wait for T_CLK;
+                    check(sample_en = '1', "sample_en should stay high at timebase 0");
+                end loop;
+            else
+                wait until rising_edge(sample_en);
+                t0 := now;
+                wait until rising_edge(sample_en);
+                check(now - t0 = 2**to_integer(timebase) * T_CLK,
+                      "sample interval " & time'image(now - t0) & " at timebase " & integer'image(to_integer(timebase)));
+            end if;
         end loop;
         check(timebase = 0, "timebase should wrap to 0 after 16 presses");
 
         -- 4. Auto-trigger: a flat input never crosses mid-scale, so once the
         --    current capture has been shown the next one is auto-triggered.
-        use_const <= true;
-        wait until led1 = '0' for 2 * 525 * 800 * T_PIX;
-        check(led1 = '0', "LED1 should turn off when only auto-triggering");
-        use_const <= false;
-        wait until led1 = '1' for 2 * 525 * 800 * T_PIX;
-        check(led1 = '1', "LED1 should turn back on with a crossing input");
-        wait for 1 ms;
+        --    (USE_ADC = 0 shows the internal waveform, which always crosses.)
+        if USE_ADC /= 0 then
+            use_const <= true;
+            wait until led1 = '0' for 2 * 525 * 800 * T_PIX;
+            check(led1 = '0', "LED1 should turn off when only auto-triggering");
+            use_const <= false;
+            wait until led1 = '1' for 2 * 525 * 800 * T_PIX;
+            check(led1 = '1', "LED1 should turn back on with a crossing input");
+            wait for 1 ms;
+        end if;
 
-        -- Summary
+        -- Summary (pixel counts are totalled at the end of each frame)
+        if held_total = 0 then
+            wait_frames(1);
+        end if;
         check(held_total > 0, "no yellow (held) trace pixels seen");
         wait for 1 us;
         if USE_DAC /= 0 then
