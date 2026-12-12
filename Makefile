@@ -44,7 +44,7 @@ rpt: $(BUILD)/$(PROJ).asc
 
 # Programming needs an OLIMEXINO-32U4 flashed as programmer (see Olimex README)
 prog: $(BUILD)/$(PROJ).bin
-	sudo $(PROG) $<
+	$(PROG) $<
 
 clean:
 	rm -rf $(BUILD)

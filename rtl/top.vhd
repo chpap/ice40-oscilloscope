@@ -35,7 +35,8 @@ entity top is
         vga_vs    : out std_logic;
         adc_clk   : out std_logic;
         adc_oe_n  : out std_logic;
-        adc_d     : in  std_logic_vector(7 downto 0)
+        dac_clk   : out std_logic;
+        adc_d     : inout  std_logic_vector(7 downto 0)
     );
 end entity;
 
@@ -64,6 +65,7 @@ architecture rtl of top is
     signal hcount, vcount : unsigned(9 downto 0);
     signal de, hs, vs, frame_start : std_logic;
     signal rd_data   : unsigned(7 downto 0);
+    signal dac_data   : unsigned(7 downto 0);
     signal triggered : std_logic;
     signal x1, y1    : unsigned(9 downto 0) := (others => '0');
     signal de1, hs1, vs1 : std_logic := '0';
@@ -71,6 +73,7 @@ architecture rtl of top is
     signal y_cur, y_lo, y_hi : unsigned(9 downto 0);
     signal y_last    : unsigned(9 downto 0) := (others => '0');
     signal trace, grid_v, grid_h, grid, axis : std_logic;
+    signal adc_oe_n_q, adc_oe_n_r : std_logic := '0';
 begin
     -- ---- Clock: 100 MHz / 4 = 25 MHz pixel clock, as in the Olimex VGA demo ----
     process (CLK100MHz)
@@ -88,6 +91,15 @@ begin
         if rising_edge(clk) then
             if rst = '1' then
                 rst_cnt <= rst_cnt + 1;
+    -- send to DAC. Disable ADC temporarily	
+		adc_oe_n_r <= '1';
+		-- TODO change adc_d from input to output
+		dac_clk <= '0';
+		adc_d <= test_sample;
+		dac_clk <= '1';
+
+		adc_oe_n_r <= '0';
+
             end if;
         end if;
     end process;
@@ -95,6 +107,8 @@ begin
     -- ---- Buttons ----
     u_but1 : entity work.button port map (clk => clk, btn_n => BUT1, pressed => but1_p);
     u_but2 : entity work.button port map (clk => clk, btn_n => BUT2, pressed => but2_p);
+
+    adc_oe_n <= adc_oe_n_q or adc_oe_n_r;
 
     process (clk)
     begin
@@ -120,7 +134,7 @@ begin
 
     u_adc : entity work.adc08100
         port map (
-            clk => s_clk, adc_clk => adc_clk, adc_oe_n => adc_oe_n,
+            clk => s_clk, adc_clk => adc_clk, adc_oe_n => adc_oe_n_q,
             adc_d => adc_d, sample => adc_sample
         );
     u_sig : entity work.test_signal port map (clk => s_clk, sample => test_sample);

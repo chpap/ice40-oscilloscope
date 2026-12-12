@@ -46,3 +46,4 @@ set_io adc_d[6] F4   # bus pin 17
 set_io adc_d[7] D2   # bus pin 19
 set_io adc_clk  G5   # bus pin 21
 set_io adc_oe_n D1   # bus pin 23 (SEL1, buffer OE, active low)
+set_io dac_clk  E2   # bus pin 31 (DAC clk, active low)
