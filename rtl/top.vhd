@@ -82,9 +82,11 @@ architecture rtl of top is
     signal trace, grid_v, grid_h, grid, axis : std_logic;
 begin
     -- ---- Clock: 100 MHz / 4 = 25 MHz pixel clock, as in the Olimex VGA demo ----
-    process (CLK100MHz)
+    -- Clocked by s_clk (= CLK100MHz) like all 100 MHz logic, so simulation sees
+    -- clk_div change in the same delta as the registers that read it.
+    process (s_clk)
     begin
-        if rising_edge(CLK100MHz) then
+        if rising_edge(s_clk) then
             clk_div <= clk_div + 1;
         end if;
     end process;

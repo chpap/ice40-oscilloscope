@@ -2,7 +2,8 @@
 
 A VGA oscilloscope for the **Olimex iCE40HX8K-EVB** (iCE40HX8K-CT256) with the
 **iCE40-IO** add-on board providing the VGA connector and the **iCE40-ADC**
-module (TI ADC08100, 8 bit, 100 MS/s) as the input. Output is 640x480 @ 60 Hz,
+module (TI ADC08100, 8 bit, 100 MS/s) as the input. The internal test waveform
+is also sent to an **iCE40-DAC** module (TI THS5641A) on the same bus. Output is 640x480 @ 60 Hz,
 3 bits per colour.
 
 ## ADC08100 wiring
@@ -17,7 +18,19 @@ The ADC is clocked at 100 MHz, forwarded from the FPGA through a DDR output
 cell. Data is captured in the IO cells on the falling edge of the 100 MHz clock,
 which is where the ADC08100's output (tOD 8.5 ns max + buffer) is stable. If
 the trace shows sparkle or wrong bits on hardware, set `SAMPLE_NEGEDGE => false` in
-`rtl/adc08100.vhd`.
+`rtl/adc_dac_bus.vhd` (only possible with `USE_DAC=0`).
+
+## iCE40-DAC (THS5641A)
+
+The DAC shares D0..D7 with the ADC (bus pins 5..19). Its clock is bus pin 31
+(PIO3_13, ball E2) with the default CLK_E1 jumper. Every 25 MHz pixel period
+is split into four 100 MHz cycles: the ADC buffer is switched to High-Z, the
+FPGA drives a test-waveform sample, `dac_clk` rises in the middle of the
+driven window, and the bus goes back to the ADC. The ADC is therefore read at
+25 MS/s while the DAC is on (each sample is held for 4 clocks). The timing
+diagram is in `rtl/adc_dac_bus.vhd`. `make USE_DAC=0` leaves the DAC idle
+and reads the ADC at 100 MS/s. Cabling the DAC output to the ADC input shows
+the test waveform through both converters.
 
 ## References
 
@@ -36,9 +49,14 @@ board/ice40hx8k-evb.pcf   pins (EVB + iCE40-IO VGA) and clock constraints
 rtl/top.vhd               clocking, controls, rendering
 rtl/vga_timing.vhd        640x480@60 sync generator
 rtl/scope_capture.vhd     triggered capture into a ping-pong BRAM buffer
-rtl/adc08100.vhd          ADC08100 clock forwarding and data capture
+rtl/adc_dac_bus.vhd       shared ADC08100 / THS5641A bus: clocks, turnaround, capture
+rtl/ice40_pkg.vhd         SB_IO component declaration
 rtl/test_signal.vhd       internal test waveform (`make USE_ADC=0`)
 rtl/button.vhd            button sync/debounce
+sim/tb_top.vhd            self-checking testbench
+sim/sb_io.vhd             SB_IO simulation model
+sim/waves.opt             signals written to the waveform file
+sim/vga_view.py           live VGA screen for the simulation (GTK 3)
 ```
 
 ## Controls
@@ -75,6 +93,36 @@ Toolchain options:
   build with `GHDL_PREFIX=/usr/lib/ghdl/mcode/vhdl make`.
 
 The YoWASP packages used for the Verilog version do not include GHDL.
+
+## Simulation
+
+```sh
+make sim                  # testbench, waveform in waves/tb_top.ghw
+make sim STOP_TIME=5ms    # short run
+make sim WAVE=vcd         # waves/tb_top.vcd instead
+gtkwave waves/tb_top.ghw
+make view                 # live VGA window while the testbench runs
+```
+
+`sim/tb_top.vhd` drives every input of the design: the 100 MHz clock, bouncy
+presses on BUT1 and BUT2, and the shared ADC/DAC bus through models of the
+ADC08100 + 74ALVC244 and the 74ACT244 + THS5641A. The DAC output is looped
+back to the ADC input. It checks the VGA sync timing, that a trace is drawn,
+LED1/LED2, run/hold colours, all 16 timebases and their sample rates,
+auto-trigger, bus turnaround (no contention), DAC setup/hold and the values
+sent to the DAC, and ends with PASS or FAIL. The full run is about 70 ms of
+simulated time (four VGA frames) and takes a few minutes; the button
+debounce and auto-trigger timeouts are shortened through generics.
+
+The waveform holds the signals listed in `sim/waves.opt` (the 100 MHz clocks
+are left out); `make sim WAVE_OPT=` writes every signal, about 50 MB per
+simulated millisecond.
+
+`make view` streams the picture through a named pipe to `sim/vga_view.py`,
+which needs PyGObject with GTK 3 (`sudo apt install python3-gi
+gir1.2-gtk-3.0`). The window updates line by line, so a frame takes about
+as long as 17 ms of simulation (roughly a minute). Closing the window stops
+the simulation.
 
 ## Next steps
 

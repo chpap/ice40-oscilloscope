@@ -22,7 +22,11 @@ use ieee.numeric_std.all;
 entity tb_top is
     generic (
         USE_ADC : natural := 1;
-        USE_DAC : natural := 1
+        USE_DAC : natural := 1;
+        -- If set, the visible picture is streamed to this file or named pipe
+        -- for sim/vga_view.py: one record per line, 2 bytes line number (big
+        -- endian) + 640 x 3 bytes R, G, B (0..7).
+        VGA_OUT : string := ""
     );
 end entity;
 
@@ -149,7 +153,7 @@ begin
     b_bus : block
         signal fpga_drive : std_logic;
     begin
-        fpga_drive <= << signal .tb_top.dut.u_bus.g_d(0).u_d_io.drive : std_logic >>;
+        fpga_drive <= << signal ^.dut.u_bus.g_d(0).u_d_io.drive : std_logic >>;
         process (fpga_drive, buf_oe_n)
         begin
             if fpga_drive = '1' and buf_oe_n = '0' and now > 0 ns then
@@ -234,7 +238,7 @@ begin
     b_px : block
         signal pclk : std_logic;
     begin
-        pclk <= << signal .tb_top.dut.clk : std_logic >>;
+        pclk <= << signal ^.dut.clk : std_logic >>;
         process (pclk, vga_vs)
             variable tr, hl : natural := 0;
         begin
@@ -255,11 +259,53 @@ begin
         end process;
     end block;
 
+    -- VGA monitor: rebuilds the picture from the sync pulses only, like a
+    -- screen would, and streams it to VGA_OUT.
+    g_vga_out : if VGA_OUT'length > 0 generate
+        signal pclk : std_logic;
+    begin
+        pclk <= << signal ^.dut.clk : std_logic >>;
+        process (pclk)
+            type char_file is file of character;
+            file f : char_file open write_mode is VGA_OUT;
+            variable x, y : integer := -1000;
+            variable hs_q, vs_q : std_logic := '1';
+            variable line : string(1 to 2 + 3 * 640);
+        begin
+            if falling_edge(pclk) then
+                if vs_q = '0' and vga_vs = '1' then
+                    y := -33;                   -- 33 back-porch lines after vsync
+                end if;
+                if hs_q = '0' and vga_hs = '1' then
+                    x := -48;                   -- 48 back-porch pixels after hsync
+                    y := y + 1;
+                else
+                    x := x + 1;
+                end if;
+                hs_q := vga_hs;
+                vs_q := vga_vs;
+                if x >= 0 and x < 640 and y >= 0 and y < 480 then
+                    line(3 + 3 * x) := character'val(to_integer(unsigned(to_01(vga_r))));
+                    line(4 + 3 * x) := character'val(to_integer(unsigned(to_01(vga_g))));
+                    line(5 + 3 * x) := character'val(to_integer(unsigned(to_01(vga_b))));
+                    if x = 639 then
+                        line(1) := character'val(y / 256);
+                        line(2) := character'val(y mod 256);
+                        for i in line'range loop
+                            write(f, line(i));
+                        end loop;
+                        flush(f);
+                    end if;
+                end if;
+            end if;
+        end process;
+    end generate;
+
     ---------------------------------------------------------------- stimulus
     stim : process
-        alias timebase  is << signal .tb_top.dut.timebase  : unsigned(3 downto 0) >>;
-        alias sample_en is << signal .tb_top.dut.sample_en : std_logic >>;
-        alias run       is << signal .tb_top.dut.run       : std_logic >>;
+        alias timebase  is << signal dut.timebase  : unsigned(3 downto 0) >>;
+        alias sample_en is << signal dut.sample_en : std_logic >>;
+        alias run       is << signal dut.run       : std_logic >>;
         constant T_LOCK : time := 2**LOCKOUT * T_PIX;
 
         -- A press with contact bounce on both edges.
