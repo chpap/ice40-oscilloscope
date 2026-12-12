@@ -16,8 +16,8 @@ module (TI ADC08100, 8 bit, 100 MS/s) as the input. Output is 640x480 @ 60 Hz,
 The ADC is clocked at 100 MHz, forwarded from the FPGA through a DDR output
 cell. Data is captured in the IO cells on the falling edge of the 100 MHz clock,
 which is where the ADC08100's output (tOD 8.5 ns max + buffer) is stable. If
-the trace shows sparkle or wrong bits on hardware, set `SAMPLE_NEGEDGE = 0` in
-`rtl/adc08100.v`.
+the trace shows sparkle or wrong bits on hardware, set `SAMPLE_NEGEDGE => false` in
+`rtl/adc08100.vhd`.
 
 ## References
 
@@ -33,12 +33,12 @@ the trace shows sparkle or wrong bits on hardware, set `SAMPLE_NEGEDGE = 0` in
 
 ```
 board/ice40hx8k-evb.pcf   pins (EVB + iCE40-IO VGA) and clock constraints
-rtl/top.v                 clocking, controls, rendering
-rtl/vga_timing.v          640x480@60 sync generator
-rtl/scope_capture.v       triggered capture into a ping-pong BRAM buffer
-rtl/adc08100.v            ADC08100 clock forwarding and data capture
-rtl/test_signal.v         internal test waveform (`make USE_ADC=0`)
-rtl/button.v              button sync/debounce
+rtl/top.vhd               clocking, controls, rendering
+rtl/vga_timing.vhd        640x480@60 sync generator
+rtl/scope_capture.vhd     triggered capture into a ping-pong BRAM buffer
+rtl/adc08100.vhd          ADC08100 clock forwarding and data capture
+rtl/test_signal.vhd       internal test waveform (`make USE_ADC=0`)
+rtl/button.vhd            button sync/debounce
 ```
 
 ## Controls
@@ -54,20 +54,27 @@ Trigger is rising edge at mid-scale (128); with no trigger for ~335 ms it auto-t
 
 ## Build
 
-Same flow as the Olimex demo: yosys, nextpnr-ice40, icepack.
+The design is written in VHDL-2008. Synthesis uses GHDL through the
+[ghdl-yosys-plugin](https://github.com/ghdl/ghdl-yosys-plugin), then the same
+flow as the Olimex demo: yosys, nextpnr-ice40, icepack.
 
 ```sh
 make            # build/scope.bin
+make USE_ADC=0  # internal test waveform instead of the ADC (run `make clean` first)
 make rpt        # optional icetime report
 make prog       # program with iceprogduino (OLIMEXINO-32U4 as programmer)
 ```
 
-Without a native icestorm install you can use the YoWASP packages:
+Toolchain options:
 
-```sh
-pip install yowasp-yosys yowasp-nextpnr-ice40
-make YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-ice40 ICEPACK=yowasp-icepack
-```
+- [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build): yosys there
+  has GHDL built in, so use `make GHDL_MODULE=`.
+- Debian/Ubuntu packages:
+  `sudo apt install ghdl yosys yosys-plugin-ghdl nextpnr-ice40 fpga-icestorm`.
+  On Ubuntu 24.04 the plugin looks for the GHDL libraries in the wrong place;
+  build with `GHDL_PREFIX=/usr/lib/ghdl/mcode/vhdl make`.
+
+The YoWASP packages used for the Verilog version do not include GHDL.
 
 ## Next steps
 
