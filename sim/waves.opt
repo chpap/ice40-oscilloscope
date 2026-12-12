@@ -1,0 +1,35 @@
+$ version 1.1
+# Signals written to the waveform file by `make sim` (GHDL --read-wave-opt).
+# The 100 MHz clocks (clk100, adc_clk) are left out to keep the file small;
+# add lines here to see more, or run `make sim WAVE_OPT=` to dump every signal
+# (about 50 MB per simulated ms).
+/tb_top/but1
+/tb_top/but2
+/tb_top/led1
+/tb_top/led2
+/tb_top/vga_r
+/tb_top/vga_g
+/tb_top/vga_b
+/tb_top/vga_hs
+/tb_top/vga_vs
+/tb_top/adc_oe_n
+/tb_top/dac_clk
+/tb_top/bus_d
+/tb_top/analog
+/tb_top/dac_val
+/tb_top/use_const
+/tb_top/frames
+/tb_top/trace_px
+/tb_top/dut/clk
+/tb_top/dut/rst
+/tb_top/dut/timebase
+/tb_top/dut/run
+/tb_top/dut/sample_en
+/tb_top/dut/sample_d
+/tb_top/dut/triggered
+/tb_top/dut/hcount
+/tb_top/dut/vcount
+/tb_top/dut/rd_data
+/tb_top/dut/u_cap/state
+/tb_top/dut/u_cap/wr_bank
+/tb_top/dut/u_cap/wr_idx

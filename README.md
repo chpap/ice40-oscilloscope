@@ -2,7 +2,8 @@
 
 A VGA oscilloscope for the **Olimex iCE40HX8K-EVB** (iCE40HX8K-CT256) with the
 **iCE40-IO** add-on board providing the VGA connector and the **iCE40-ADC**
-module (TI ADC08100, 8 bit, 100 MS/s) as the input. Output is 640x480 @ 60 Hz,
+module (TI ADC08100, 8 bit, 100 MS/s) as the input. The internal test waveform
+is also sent to an **iCE40-DAC** module (TI THS5641A) on the same bus. Output is 640x480 @ 60 Hz,
 3 bits per colour.
 
 ## ADC08100 wiring
@@ -16,8 +17,20 @@ module (TI ADC08100, 8 bit, 100 MS/s) as the input. Output is 640x480 @ 60 Hz,
 The ADC is clocked at 100 MHz, forwarded from the FPGA through a DDR output
 cell. Data is captured in the IO cells on the falling edge of the 100 MHz clock,
 which is where the ADC08100's output (tOD 8.5 ns max + buffer) is stable. If
-the trace shows sparkle or wrong bits on hardware, set `SAMPLE_NEGEDGE = 0` in
-`rtl/adc08100.v`.
+the trace shows sparkle or wrong bits on hardware, set `SAMPLE_NEGEDGE => false` in
+`rtl/adc_dac_bus.vhd` (only possible with `USE_DAC=0`).
+
+## iCE40-DAC (THS5641A)
+
+The DAC shares D0..D7 with the ADC (bus pins 5..19). Its clock is bus pin 31
+(PIO3_13, ball E2) with the default CLK_E1 jumper. Every 25 MHz pixel period
+is split into four 100 MHz cycles: the ADC buffer is switched to High-Z, the
+FPGA drives a test-waveform sample, `dac_clk` rises in the middle of the
+driven window, and the bus goes back to the ADC. The ADC is therefore read at
+25 MS/s while the DAC is on (each sample is held for 4 clocks). The timing
+diagram is in `rtl/adc_dac_bus.vhd`. `make USE_DAC=0` leaves the DAC idle
+and reads the ADC at 100 MS/s. Cabling the DAC output to the ADC input shows
+the test waveform through both converters.
 
 ## References
 
@@ -33,12 +46,17 @@ the trace shows sparkle or wrong bits on hardware, set `SAMPLE_NEGEDGE = 0` in
 
 ```
 board/ice40hx8k-evb.pcf   pins (EVB + iCE40-IO VGA) and clock constraints
-rtl/top.v                 clocking, controls, rendering
-rtl/vga_timing.v          640x480@60 sync generator
-rtl/scope_capture.v       triggered capture into a ping-pong BRAM buffer
-rtl/adc08100.v            ADC08100 clock forwarding and data capture
-rtl/test_signal.v         internal test waveform (`make USE_ADC=0`)
-rtl/button.v              button sync/debounce
+rtl/top.vhd               clocking, controls, rendering
+rtl/vga_timing.vhd        640x480@60 sync generator
+rtl/scope_capture.vhd     triggered capture into a ping-pong BRAM buffer
+rtl/adc_dac_bus.vhd       shared ADC08100 / THS5641A bus: clocks, turnaround, capture
+rtl/ice40_pkg.vhd         SB_IO component declaration
+rtl/test_signal.vhd       internal test waveform (`make USE_ADC=0`)
+rtl/button.vhd            button sync/debounce
+sim/tb_top.vhd            self-checking testbench
+sim/sb_io.vhd             SB_IO simulation model
+sim/waves.opt             signals written to the waveform file
+sim/vga_view.py           live VGA screen for the simulation (GTK 3)
 ```
 
 ## Controls
@@ -54,20 +72,109 @@ Trigger is rising edge at mid-scale (128); with no trigger for ~335 ms it auto-t
 
 ## Build
 
-Same flow as the Olimex demo: yosys, nextpnr-ice40, icepack.
+The design is written in VHDL-2008. Synthesis uses GHDL through the
+[ghdl-yosys-plugin](https://github.com/ghdl/ghdl-yosys-plugin), then the same
+flow as the Olimex demo: yosys, nextpnr-ice40, icepack.
 
 ```sh
 make            # build/scope.bin
+make USE_ADC=0  # internal test waveform instead of the ADC (run `make clean` first)
 make rpt        # optional icetime report
 make prog       # program with iceprogduino (OLIMEXINO-32U4 as programmer)
 ```
 
-Without a native icestorm install you can use the YoWASP packages:
+Toolchain options:
+
+- [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build): yosys there
+  has GHDL built in, so use `make GHDL_MODULE=`.
+- Debian/Ubuntu packages:
+  `sudo apt install ghdl yosys yosys-plugin-ghdl nextpnr-ice40 fpga-icestorm`.
+  On Ubuntu 24.04 the plugin looks for the GHDL libraries in the wrong place;
+  build with `GHDL_PREFIX=/usr/lib/ghdl/mcode/vhdl make`.
+
+The YoWASP packages used for the Verilog version do not include GHDL.
+
+## Simulation
 
 ```sh
-pip install yowasp-yosys yowasp-nextpnr-ice40
-make YOSYS=yowasp-yosys NEXTPNR=yowasp-nextpnr-ice40 ICEPACK=yowasp-icepack
+make sim                  # testbench, waveform in waves/tb_top.ghw
+make sim STOP_TIME=5ms    # short run
+make sim WAVE=vcd         # waves/tb_top.vcd instead
+gtkwave waves/tb_top.ghw
+make view                 # live VGA window while the testbench runs
 ```
+
+`sim/tb_top.vhd` drives every input of the design: the 100 MHz clock, bouncy
+presses on BUT1 and BUT2, and the shared ADC/DAC bus through models of the
+ADC08100 + 74ALVC244 and the 74ACT244 + THS5641A. The DAC output is looped
+back to the ADC input. It checks the VGA sync timing, that a trace is drawn,
+LED1/LED2, run/hold colours, auto-trigger, bus turnaround (no contention),
+DAC setup/hold and the values sent to the DAC, and ends with PASS or FAIL.
+The full run is about 67 ms of simulated time (four VGA frames) and takes
+2 to 5 minutes; the button debounce and auto-trigger timeouts are shortened
+through generics. The testbench only looks at the FPGA pins (no VHDL-2008
+external names, which crash GHDL's LLVM backend), so the timebase steps are
+not self-checked: look at `dut/timebase` and the ADC clock in the waveform.
+
+The waveform holds the signals listed in `sim/waves.opt` (the 100 MHz clocks
+are left out), about 280 MB for the full run; `make sim WAVE_OPT=` writes
+every signal, about 50 MB per simulated millisecond.
+
+### GHDL
+
+Any GHDL 4.x or newer with VHDL-2008 works, with the mcode or the LLVM/GCC
+backend. GHDL runs inside `build/sim`; with LLVM/GCC the testbench
+executable and object files are left there and run directly.
+
+- Debian/Ubuntu: `sudo apt install ghdl` (mcode) or `ghdl-llvm`.
+- macOS: the Homebrew cask is disabled; use the
+  macOS build from the [GHDL releases](https://github.com/ghdl/ghdl/releases)
+  (LLVM backend) or
+  [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build), then
+  `make sim GHDL=/path/to/bin/ghdl` if it is not on the PATH.
+- Tested with GHDL 4.1 (mcode and LLVM) and GHDL 6.0.0 (LLVM).
+
+### Live VGA window
+
+`make view` streams the picture through a named pipe to `sim/vga_view.py`,
+which needs PyGObject with GTK 3 or GTK 4. The window updates line by line,
+so a frame takes about as long as 17 ms of simulation (roughly 30 s to a
+minute). Closing the window stops the simulation.
+
+`make view` first looks for a Python that can open the window: `PYTHON`
+(default `python3`), then Homebrew's `python3`, the other `python3*` on the
+PATH, and those in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. If none can, it stops
+with the install steps. `python3 sim/vga_view.py --check` tells you whether a
+given Python is ready.
+
+Install for your system:
+
+- macOS (Homebrew):
+
+  ```sh
+  brew install pygobject3 gtk+3          # or gtk4
+  make view PYTHON=$(brew --prefix)/bin/python3
+  ```
+
+  `pygobject3` installs the `gi` module for Homebrew's Python (not Apple's
+  `/usr/bin/python3`) and pulls in `gobject-introspection`, which holds the
+  GLib and cairo typelibs. `Typelib file for namespace 'cairo'` means it is
+  missing: `brew install gobject-introspection`.
+- macOS with pip (a venv or a python.org Python):
+
+  ```sh
+  brew install gtk+3 gobject-introspection cairo pkgconf
+  pip install PyGObject
+  ```
+
+  If the typelibs are not found, set
+  `GI_TYPELIB_PATH=$(brew --prefix)/lib/girepository-1.0`.
+- Debian/Ubuntu: `sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-freedesktop`
+  (or `gir1.2-gtk-4.0`). `gir1.2-freedesktop` holds the cairo typelib.
+- Fedora: `sudo dnf install python3-gobject gtk3`
+- Arch: `sudo pacman -S python-gobject gtk3`
+
+`VGA_VIEW_GTK=4 make view` prefers GTK 4 when both are installed.
 
 ## Next steps
 

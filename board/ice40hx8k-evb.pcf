@@ -46,3 +46,6 @@ set_io adc_d[6] F4   # bus pin 17
 set_io adc_d[7] D2   # bus pin 19
 set_io adc_clk  G5   # bus pin 21
 set_io adc_oe_n D1   # bus pin 23 (SEL1, buffer OE, active low)
+# iCE40-DAC module (THS5641A) shares D0..D7 above; its clock comes from bus
+# pin 31 with the default CLK_E1 jumper (iCE40-DAC Rev A1 netlist).
+set_io dac_clk  E2   # bus pin 31 = PIO3_13 (DAC latches on the rising edge)
