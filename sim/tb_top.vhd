@@ -11,13 +11,15 @@
 -- Checks: VGA sync timing, trace pixels on screen, LED1 (trigger) and LED2
 -- (run, also checks the debounce), run/hold colour, auto-trigger, ADC/DAC
 -- bus turnaround (no contention), DAC setup/hold and the values sent to the
--- DAC. BUT1 steps through all 16 timebases; the timebase itself is not visible
--- on the pins, so look at dut/timebase and dut/sample_en in the waveform.
+-- DAC (the test sine, which must sweep its whole frequency range). BUT1
+-- steps through all 16 timebases; the timebase itself is not visible on the
+-- pins, so look at dut/timebase and dut/sample_en in the waveform.
 --
 -- Everything is checked from the pins only (no VHDL-2008 external names), so
 -- the testbench runs the same on GHDL's mcode and LLVM backends.
--- The button lockout and auto-trigger timeout are shortened through generics;
--- everything else runs at real speed, so one VGA frame is 16.8 ms.
+-- The button lockout and auto-trigger timeout are shortened through generics
+-- and the test sine sweeps 64x faster than on the board; everything else
+-- runs at real speed, so one VGA frame is 16.8 ms.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -38,6 +40,8 @@ architecture sim of tb_top is
     constant T_PIX   : time := 40 ns;          -- 25 MHz
     constant LOCKOUT : positive := 8;          -- 2^8 pixel clocks = 10.24 us
     constant AUTO    : positive := 16;         -- 2^16 sample clocks = 655 us
+    constant SWEEP   : positive := 8;          -- test sine: 2.56 us per sweep step,
+                                               -- 29 ms up + 29 ms down (~3.5 frames)
 
     -- part timing (datasheet typical / max values)
     constant T_ADC_OD : time := 7 ns;          -- ADC08100 output delay after CLK rise
@@ -66,6 +70,8 @@ architecture sim of tb_top is
     signal dac_in    : std_logic_vector(7 downto 0);  -- DAC pins, after the 74ACT244
     signal dac_val   : unsigned(7 downto 0) := (others => '0');
     signal dac_count : natural := 0;
+    signal sine_min  : natural := natural'high;  -- shortest / longest test sine period
+    signal sine_max  : natural := 0;             -- seen on the DAC, in 40 ns samples
 
     -- results: error count shared by all checkers
     type counter_t is protected
@@ -97,7 +103,7 @@ begin
     dut : entity work.top
         generic map (
             USE_ADC => USE_ADC, USE_DAC => USE_DAC,
-            BTN_LOCKOUT_BITS => LOCKOUT, AUTO_BITS => AUTO
+            BTN_LOCKOUT_BITS => LOCKOUT, AUTO_BITS => AUTO, SWEEP_BITS => SWEEP
         )
         port map (
             CLK100MHz => clk100, BUT1 => but1, BUT2 => but2, LED1 => led1, LED2 => led2,
@@ -199,19 +205,32 @@ begin
         end loop;
     end process;
 
-    -- DAC values: every 4th sample of the test waveform (triangle 48..175
-    -- plus a 24-step square), so consecutive values differ by a small ramp
-    -- step or by a ripple edge.
+    -- DAC values: every 4th sample of the test waveform, a sine 128 +- 100
+    -- sweeping 200 kHz .. 3.2 MHz. Consecutive values (25 MHz) may differ by
+    -- at most the slope of the fastest sine, 100 * 2 pi * 3.2 / 25 = 80.4.
+    -- The period between rising mid-scale crossings is measured so the end
+    -- of the run can check that the frequency really swept.
     process (dac_count)
         variable prev : integer := -1;
         variable d    : integer;
+        variable n    : natural := 0;          -- DAC samples since the last crossing
+        variable seen : boolean := false;      -- one crossing seen, n is a full period
     begin
         if dac_count > 0 then
             d := to_integer(dac_val) - prev;
-            if to_integer(dac_val) < 48 or to_integer(dac_val) > 199 then
+            if to_integer(dac_val) < 27 or to_integer(dac_val) > 229 then
                 fail("DAC value out of test waveform range: " & integer'image(to_integer(dac_val)));
-            elsif prev >= 0 and abs d > 2 and abs (abs d - 24) > 2 then
+            elsif prev >= 0 and abs d > 82 then
                 fail("DAC value jumped from " & integer'image(prev) & " to " & integer'image(to_integer(dac_val)));
+            end if;
+            n := n + 1;
+            if prev >= 0 and prev < 128 and to_integer(dac_val) >= 128 then
+                if seen then
+                    if n < sine_min then sine_min <= n; end if;
+                    if n > sine_max then sine_max <= n; end if;
+                end if;
+                seen := true;
+                n := 0;
             end if;
             prev := to_integer(dac_val);
         end if;
@@ -420,7 +439,14 @@ begin
         check(held_total > 0, "no yellow (held) trace pixels seen");
         wait for 1 us;
         if USE_DAC /= 0 then
-            report "DAC updates: " & integer'image(dac_count);
+            report "DAC updates: " & integer'image(dac_count) & ", test sine period "
+                & integer'image(sine_min) & " .. " & integer'image(sine_max) & " samples ("
+                & integer'image(25000 / sine_max) & " .. " & integer'image(25000 / sine_min) & " kHz)";
+            -- 3.2 MHz = 7.8 samples, 200 kHz = 125 samples
+            check(sine_min <= 9, "test sine never reached ~3.2 MHz: shortest period "
+                & integer'image(sine_min) & " samples");
+            check(sine_max >= 110, "test sine never got down to ~200 kHz: longest period "
+                & integer'image(sine_max) & " samples");
         end if;
         if errors.value = 0 then
             report "tb_top: PASS (" & integer'image(frames) & " frames, " & time'image(now) & ")";

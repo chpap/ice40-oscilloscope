@@ -7,7 +7,7 @@
 --
 -- Signal input: ADC08100 on the Olimex iCE40-ADC module (100 MS/s, 8 bit),
 -- plugged into the EVB's 34-pin bus. Set USE_ADC = 0 to use the internal test
--- waveform instead.
+-- waveform instead: a sine sweeping 200 kHz .. 3.2 MHz and back (test_signal.vhd).
 --
 --   BUT1 : next timebase (100 MS/s divided by 1, 2, 4 ... 32768, then wraps)
 --   BUT2 : run / hold
@@ -28,7 +28,8 @@ entity top is
         USE_DAC : natural := 1;
         -- shortened by the testbench to keep simulations short
         BTN_LOCKOUT_BITS : positive := 18;   -- button debounce, 2^18 pixel clocks ~ 10 ms
-        AUTO_BITS        : positive := 25    -- auto-trigger after 2^25 sample clocks ~ 335 ms
+        AUTO_BITS        : positive := 25;   -- auto-trigger after 2^25 sample clocks ~ 335 ms
+        SWEEP_BITS       : positive := 14    -- test sine sweep step every 2^14 clocks (3.7 s up/down)
     );
     port (
         CLK100MHz : in  std_logic;
@@ -138,7 +139,8 @@ begin
             adc_clk => adc_clk, adc_oe_n => adc_oe_n, dac_clk => dac_clk,
             dac_data => test_sample, sample => adc_sample
         );
-    u_sig : entity work.test_signal port map (clk => s_clk, sample => test_sample);
+    u_sig : entity work.test_signal generic map (SWEEP_BITS => SWEEP_BITS)
+        port map (clk => s_clk, sample => test_sample);
     sample <= adc_sample when USE_ADC /= 0 else test_sample;
 
     -- Timebase: keep one sample every 2^timebase clocks. timebase changes
