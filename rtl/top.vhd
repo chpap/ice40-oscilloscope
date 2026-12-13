@@ -9,7 +9,9 @@
 -- plugged into the EVB's 34-pin bus. Set USE_ADC = 0 to use the internal test
 -- waveform instead: a sine sweeping 200 kHz .. 3.2 MHz and back (test_signal.vhd).
 --
---   BUT1 : next timebase (100 MS/s divided by 1, 2, 4 ... 32768, then wraps)
+--   BUT1 : next timebase (100 MS/s divided by 1, 2, 4 ... 32768, then wraps),
+--          on release. Held for ~0.7 s: switch the ADC capture edge (falling /
+--          rising) instead; the trace is green for falling, cyan for rising.
 --   BUT2 : run / hold
 --   LED1 : on when the trace is locked to a real trigger (off = auto-trigger)
 --   LED2 : on while running
@@ -28,6 +30,7 @@ entity top is
         USE_DAC : natural := 1;
         -- shortened by the testbench to keep simulations short
         BTN_LOCKOUT_BITS : positive := 18;   -- button debounce, 2^18 pixel clocks ~ 10 ms
+        LONG_PRESS_BITS  : positive := 24;   -- BUT1 long press, 2^24 pixel clocks ~ 0.67 s
         AUTO_BITS        : positive := 25;   -- auto-trigger after 2^25 sample clocks ~ 335 ms
         SWEEP_BITS       : positive := 14    -- test sine sweep step every 2^14 clocks (3.7 s up/down)
     );
@@ -55,7 +58,10 @@ architecture rtl of top is
     signal clk      : std_logic;
     signal rst_cnt  : unsigned(7 downto 0) := (others => '0');
     signal rst      : std_logic;
-    signal but1_p, but2_p : std_logic;
+    signal but2_p   : std_logic;
+    signal but1_h, but1_q : std_logic := '0';
+    signal but1_t   : unsigned(LONG_PRESS_BITS downto 0) := (others => '0');  -- BUT1 hold time
+    signal cap_rise : std_logic := '0';     -- ADC capture edge: '0' falling, '1' rising
     signal timebase : unsigned(3 downto 0) := (others => '0');
     signal run      : std_logic := '1';
 
@@ -63,6 +69,7 @@ architecture rtl of top is
     signal s_clk      : std_logic;
     signal s_rst_sync : std_logic_vector(1 downto 0) := "11";
     signal s_rst      : std_logic;
+    signal rise_s1, rise_s : std_logic := '0';
     signal adc_sample, test_sample, sample : unsigned(7 downto 0);
     signal tb_s1, tb_s : unsigned(3 downto 0) := (others => '0');
     signal dec_cnt    : unsigned(14 downto 0) := (others => '0');
@@ -105,14 +112,30 @@ begin
     end process;
 
     -- ---- Buttons ----
-    u_but1 : entity work.button generic map (LOCKOUT_BITS => BTN_LOCKOUT_BITS) port map (clk => clk, btn_n => BUT1, pressed => but1_p);
-    u_but2 : entity work.button generic map (LOCKOUT_BITS => BTN_LOCKOUT_BITS) port map (clk => clk, btn_n => BUT2, pressed => but2_p);
+    u_but1 : entity work.button generic map (LOCKOUT_BITS => BTN_LOCKOUT_BITS)
+        port map (clk => clk, btn_n => BUT1, pressed => open, held => but1_h);
+    u_but2 : entity work.button generic map (LOCKOUT_BITS => BTN_LOCKOUT_BITS)
+        port map (clk => clk, btn_n => BUT2, pressed => but2_p, held => open);
 
+    -- BUT1: a short press steps the timebase when released; holding it for
+    -- 2^LONG_PRESS_BITS pixel clocks switches the capture edge right away and
+    -- leaves the timebase alone.
     process (clk)
     begin
         if rising_edge(clk) then
-            if but1_p = '1' then
-                timebase <= timebase + 1;
+            but1_q <= but1_h;
+            if but1_h = '1' then
+                if but1_t(LONG_PRESS_BITS) = '0' then
+                    but1_t <= but1_t + 1;
+                end if;
+                if but1_t = 2**LONG_PRESS_BITS - 1 then
+                    cap_rise <= not cap_rise;
+                end if;
+            else
+                but1_t <= (others => '0');
+                if but1_q = '1' and but1_t(LONG_PRESS_BITS) = '0' then
+                    timebase <= timebase + 1;
+                end if;
             end if;
             if but2_p = '1' then
                 run <= not run;
@@ -126,6 +149,8 @@ begin
     begin
         if rising_edge(s_clk) then
             s_rst_sync <= s_rst_sync(0) & rst;
+            rise_s1    <= cap_rise;       -- changes only on a button press
+            rise_s     <= rise_s1;
         end if;
     end process;
     s_rst <= s_rst_sync(1);
@@ -137,7 +162,7 @@ begin
         port map (
             clk => s_clk, phase => clk_div, bus_d => adc_d,
             adc_clk => adc_clk, adc_oe_n => adc_oe_n, dac_clk => dac_clk,
-            dac_data => test_sample, sample => adc_sample
+            dac_data => test_sample, edge_rise => rise_s, sample => adc_sample
         );
     u_sig : entity work.test_signal generic map (SWEEP_BITS => SWEEP_BITS)
         port map (clk => s_clk, sample => test_sample);
@@ -220,9 +245,11 @@ begin
             vga_vs <= vs1;
             if de1 = '0' then
                 vga_r <= "000"; vga_g <= "000"; vga_b <= "000";
-            elsif trace = '1' then                      -- green, yellow when held
-                if run = '1' then
+            elsif trace = '1' then                      -- green / cyan (capture edge), yellow when held
+                if run = '1' and cap_rise = '0' then
                     vga_r <= "000"; vga_g <= "111"; vga_b <= "000";
+                elsif run = '1' then
+                    vga_r <= "000"; vga_g <= "111"; vga_b <= "111";
                 else
                     vga_r <= "111"; vga_g <= "111"; vga_b <= "000";
                 end if;

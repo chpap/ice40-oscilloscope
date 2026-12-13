@@ -6,14 +6,20 @@
 --              adc_oe_n = 0; a 74ACT244 + THS5641A model latches it on dac_clk.
 --              The analog input of the ADC is the DAC output (loopback, like a
 --              cable from the DAC BNC to the ADC input; a triangle with
---              USE_DAC = 0), or a constant level while the auto-trigger is tested.
---   BUT1/BUT2  bouncy presses: each must count exactly once.
+--              USE_DAC = 0), a constant level while the auto-trigger is tested,
+--              or a 3-step staircase that changes on every ADC sample.
+--   BUT1/BUT2  bouncy presses: each must count exactly once. A long BUT1
+--              press switches the ADC capture edge (trace green / cyan).
 -- Checks: VGA sync timing, trace pixels on screen, LED1 (trigger) and LED2
 -- (run, also checks the debounce), run/hold colour, auto-trigger, ADC/DAC
 -- bus turnaround (no contention), DAC setup/hold and the values sent to the
 -- DAC (the test sine, which must sweep its whole frequency range). BUT1
 -- steps through all 16 timebases; the timebase itself is not visible on the
 -- pins, so look at dut/timebase and dut/sample_en in the waveform.
+-- Both ADC capture edges are checked with the staircase input (USE_ADC = 1,
+-- USE_DAC = 0): at the fastest timebase every ADC sample is one screen column,
+-- so the number of trace pixels in a frame is known exactly, and it only
+-- comes out right if each sample is captured once and in order.
 --
 -- Everything is checked from the pins only (no VHDL-2008 external names), so
 -- the testbench runs the same on GHDL's mcode and LLVM backends.
@@ -39,12 +45,16 @@ architecture sim of tb_top is
     constant T_CLK   : time := 10 ns;          -- 100 MHz
     constant T_PIX   : time := 40 ns;          -- 25 MHz
     constant LOCKOUT : positive := 8;          -- 2^8 pixel clocks = 10.24 us
+    constant LONG    : positive := 12;         -- 2^12 pixel clocks = 164 us long press
     constant AUTO    : positive := 16;         -- 2^16 sample clocks = 655 us
     constant SWEEP   : positive := 8;          -- test sine: 2.56 us per sweep step,
                                                -- 29 ms up + 29 ms down (~3.5 frames)
 
     -- part timing (datasheet typical / max values)
-    constant T_ADC_OD : time := 7 ns;          -- ADC08100 output delay after CLK rise
+    constant T_ADC_OD : time := 6 ns;          -- ADC08100 output delay after CLK rise (5.9 typ)
+                                               -- (with the buffer, data changes 1 ns before
+                                               -- the next rising edge, so both capture edges
+                                               -- see a settled bus in the simulation)
     constant T_ALVC   : time := 3 ns;          -- 74ALVC244 propagation / enable
     constant T_ACT    : time := 7 ns;          -- 74ACT244 propagation (DAC module)
     constant T_DAC_SU : time := 1 ns;          -- THS5641A setup
@@ -63,6 +73,7 @@ architecture sim of tb_top is
     -- board models
     signal analog    : unsigned(7 downto 0) := to_unsigned(128, 8);  -- ADC input level
     signal use_const : boolean := false;       -- true: constant ADC input
+    signal use_stair : boolean := false;       -- true: staircase, one step per ADC sample
     signal adc_pipe0, adc_pipe1, adc_pipe2 : unsigned(7 downto 0) := (others => '0');
     signal adc_out   : std_logic_vector(7 downto 0) := (others => '0');
     signal buf_oe_n  : std_logic := '1';       -- 74ALVC244 OE after its delay
@@ -88,6 +99,7 @@ architecture sim of tb_top is
 
     signal frames      : natural := 0;
     signal trace_px    : natural := 0;         -- green trace pixels in the last full frame
+    signal rise_px     : natural := 0;         -- cyan trace pixels (rising-edge capture)
     signal held_px     : natural := 0;         -- yellow trace pixels in the last full frame
     signal held_total  : natural := 0;
     signal pix_clk     : std_logic := '0';     -- pixel sampling clock (see below)
@@ -103,7 +115,8 @@ begin
     dut : entity work.top
         generic map (
             USE_ADC => USE_ADC, USE_DAC => USE_DAC,
-            BTN_LOCKOUT_BITS => LOCKOUT, AUTO_BITS => AUTO, SWEEP_BITS => SWEEP
+            BTN_LOCKOUT_BITS => LOCKOUT, LONG_PRESS_BITS => LONG,
+            AUTO_BITS => AUTO, SWEEP_BITS => SWEEP
         )
         port map (
             CLK100MHz => clk100, BUT1 => but1, BUT2 => but2, LED1 => led1, LED2 => led2,
@@ -132,11 +145,18 @@ begin
     end process;
 
     -- ADC08100: samples on the CLK falling edge, data out 2.5 clocks later,
-    -- tOD after the rising edge.
+    -- tOD after the rising edge. The staircase input steps 60, 110, 160 on
+    -- every sample.
     process (adc_clk)
+        variable k : natural range 0 to 2 := 0;
     begin
         if falling_edge(adc_clk) then
-            adc_pipe0 <= analog;
+            if use_stair then
+                k := (k + 1) mod 3;
+                adc_pipe0 <= to_unsigned(60 + 50 * k, 8);
+            else
+                adc_pipe0 <= analog;
+            end if;
         elsif rising_edge(adc_clk) then
             adc_pipe1 <= adc_pipe0;
             adc_pipe2 <= adc_pipe1;
@@ -298,20 +318,24 @@ begin
 
     -- Pixel statistics per frame.
     process (pix_clk, vga_vs)
-        variable tr, hl : natural := 0;
+        variable tr, rs, hl : natural := 0;
     begin
         if rising_edge(pix_clk) then
             if vga_r = "000" and vga_g = "111" and vga_b = "000" then
                 tr := tr + 1;
+            elsif vga_r = "000" and vga_g = "111" and vga_b = "111" then
+                rs := rs + 1;
             elsif vga_r = "111" and vga_g = "111" and vga_b = "000" then
                 hl := hl + 1;
             end if;
         end if;
         if falling_edge(vga_vs) then
             trace_px   <= tr;
+            rise_px    <= rs;
             held_px    <= hl;
             held_total <= held_total + hl;
             tr := 0;
+            rs := 0;
             hl := 0;
         end if;
     end process;
@@ -377,6 +401,19 @@ begin
             wait for 2 * T_LOCK;
         end procedure;
 
+        -- Held long enough to switch the capture edge.
+        procedure long_press(signal b : out std_logic) is
+        begin
+            for i in 1 to 3 loop
+                b <= '0'; wait for 300 ns;
+                b <= '1'; wait for 200 ns;
+            end loop;
+            b <= '0';
+            wait for 2**LONG * T_PIX + 2 * T_LOCK;
+            b <= '1';
+            wait for 2 * T_LOCK;
+        end procedure;
+
         procedure wait_frames(n : natural) is
             variable f : natural;
         begin
@@ -389,6 +426,48 @@ begin
             if not cond then
                 fail(msg);
             end if;
+        end procedure;
+
+        -- Trace pixels in a frame of the staircase at the fastest timebase.
+        -- The capture starts with the sample after the trigger (110 -> 160
+        -- crosses 128), so the columns show 60, 110, 160, 60 ... Each column
+        -- is a vertical segment from the previous sample's row to its own,
+        -- one pixel longer at both ends (see top.vhd).
+        impure function stair_pixels return natural is
+            variable y, y_prev, n : natural := 0;
+        begin
+            for x in 0 to 639 loop
+                y := 479 - (15 * (60 + 50 * (x mod 3))) / 8;
+                if x = 0 then
+                    n := n + 3;
+                else
+                    n := n + abs (y - y_prev) + 3;
+                end if;
+                y_prev := y;
+            end loop;
+            return n;
+        end function;
+
+        function edge_name(rising : boolean) return string is
+        begin
+            if rising then return "rising"; else return "falling"; end if;
+        end function;
+
+        -- Wait up to n frames for a frame with exactly px pixels of the
+        -- staircase in the trace colour of the given edge.
+        procedure check_stair(rising : boolean; n : positive) is
+            variable got : natural;
+        begin
+            for i in 1 to n loop
+                wait_frames(1);
+                if rising then got := rise_px; else got := trace_px; end if;
+                exit when got = stair_pixels;
+            end loop;
+            report "staircase, " & edge_name(rising) & " edge: "
+                & integer'image(got) & " trace pixels, expected " & integer'image(stair_pixels);
+            check(got = stair_pixels, "staircase on the " & edge_name(rising)
+                & " edge: " & integer'image(got) & " trace pixels, expected "
+                & integer'image(stair_pixels) & " (samples lost, repeated or out of order)");
         end procedure;
     begin
         report "tb_top: USE_ADC=" & integer'image(USE_ADC) & " USE_DAC=" & integer'image(USE_DAC);
@@ -419,7 +498,32 @@ begin
         end loop;
         check(led2 = '1', "LED2 changed while pressing BUT1");
 
-        -- 4. Auto-trigger: a flat input never crosses mid-scale, so once the
+        -- 4. Capture edges. With the ADC alone, the staircase checks every
+        --    sample on the falling edge, then (long BUT1 press) on the rising
+        --    edge, whose trace is cyan. A long press must not change the
+        --    timebase, which the exact pixel count also checks. Otherwise
+        --    only the trace colour is checked.
+        if USE_ADC /= 0 and USE_DAC = 0 then
+            use_stair <= true;
+            check_stair(false, 3);
+        end if;
+        long_press(but1);
+        if USE_ADC /= 0 and USE_DAC = 0 then
+            check_stair(true, 3);
+            use_stair <= false;
+        else
+            wait_frames(2);
+            check(rise_px >= 640, "fewer than 640 cyan trace pixels after a long BUT1 press: "
+                & integer'image(rise_px));
+        end if;
+        check(trace_px = 0, "green trace pixels with the rising edge selected: "
+            & integer'image(trace_px));
+        long_press(but1);
+        wait_frames(2);
+        check(trace_px >= 640 and rise_px = 0, "trace did not turn green after a second long press");
+        check(led2 = '1', "LED2 changed while long-pressing BUT1");
+
+        -- 5. Auto-trigger: a flat input never crosses mid-scale, so once the
         --    current capture has been shown the next one is auto-triggered.
         --    (USE_ADC = 0 shows the internal waveform, which always crosses.)
         if USE_ADC /= 0 then

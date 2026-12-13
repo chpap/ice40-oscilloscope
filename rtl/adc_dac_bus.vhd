@@ -3,9 +3,15 @@
 --
 -- ADC08100 (iCE40-ADC): clocked at 100 MHz, forwarded through a DDR output
 --   cell. Output tOD = 5.9 ns typ / 8.5 ns max after CLK rising edge, plus the
---   module's 74ALVC244 buffer, so data is captured in the IO cells on the
---   falling edge (SAMPLE_NEGEDGE, using the DDR input's falling-edge
---   register). The buffer's OE (SEL1, bus pin 23) is active low.
+--   module's 74ALVC244 buffer. The data pins are registered DDR inputs, so
+--   every pin is captured on both edges of the 100 MHz clock (D_IN_0 on the
+--   rising edge, D_IN_1 on the falling edge) and both captures reach the
+--   fabric. The ADC08100 gives one sample per ADC_CLK, so both captures hold
+--   the same sample, 5 ns apart; edge_rise picks the one that is used, at run
+--   time. The falling edge is the default: that is where the ADC's output is
+--   stable on paper, while the rising edge is near the point where it
+--   changes. Having both lets you check this on hardware without a rebuild.
+--   The buffer's OE (SEL1, bus pin 23) is active low.
 -- THS5641A (iCE40-DAC): latches data on the rising edge of DAC_CLK (bus pin 31
 --   via CLK_E1), tsu = th = 1 ns, clock high >= 4 ns. MODE is strapped low on
 --   the module, so the input is straight binary. Data passes a 74ACT244
@@ -19,7 +25,8 @@
 --   adc_oe_n   0    1    1    1    1    1    1    0     ADC buffer on / High-Z
 --   bus drive  -    -    D    D    D    D    -    -     FPGA drives dac_data
 --   dac_clk    0    0    0    0    0    1    1    1     DAC latches mid phase 2
---   capture         ^                                   ADC sample (falling edge)
+--   capture    ^    ^                                   ADC sample: rising edge (edge_rise = 1)
+--                                                       or falling edge (default)
 --
 -- so the ADC is read once per 25 MHz period (sample is held in between) and
 -- the DAC is updated once per period. Bus drive and data are registered in the
@@ -27,9 +34,12 @@
 -- switched off (1a vs 0b) and releases the bus half a cycle before it is
 -- switched back on (3a vs 3b). Data reaches the DAC ~15 ns before DAC_CLK
 -- rises (minus the 74ACT244 delay) and is held 5 ns after.
--- This needs SAMPLE_NEGEDGE = true: a rising-edge capture would land in 1a,
--- when the ADC buffer is already off.
--- With USE_DAC = false the ADC buffer is always on and sampled every clk.
+-- The rising-edge capture (0a) comes 5 ns after the ADC buffer is switched on,
+-- so the OE pin delay plus the buffer's enable time must stay under 5 ns. The
+-- falling-edge one (0b) comes as the buffer is switched off, and relies on the
+-- OE pin delay plus the buffer's disable time to keep the data on the bus.
+-- With USE_DAC = false the ADC buffer is always on and sampled every clk, on
+-- either edge.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -37,8 +47,7 @@ use work.ice40_pkg.all;
 
 entity adc_dac_bus is
     generic (
-        SAMPLE_NEGEDGE : boolean := true;
-        USE_DAC        : boolean := true
+        USE_DAC  : boolean := true
     );
     port (
         clk      : in    std_logic;              -- 100 MHz
@@ -48,6 +57,7 @@ entity adc_dac_bus is
         adc_oe_n : out   std_logic;              -- to ADC buffer OE pin
         dac_clk  : out   std_logic;              -- to DAC_CLK pin
         dac_data : in    unsigned(7 downto 0);   -- value for the DAC (clk domain)
+        edge_rise : in   std_logic;              -- '1': use the rising-edge capture, '0': falling
         sample   : out   unsigned(7 downto 0)    -- ADC value, straight binary
     );
 end entity;
@@ -61,12 +71,9 @@ architecture rtl of adc_dac_bus is
     signal drive    : std_logic;
     signal started  : std_logic := '0';      -- ADC buffer has been off for a full cycle
     signal dout     : std_logic_vector(7 downto 0) := (others => '0');
-    signal d_rise, d_fall, d_io : std_logic_vector(7 downto 0);
+    signal d_rise, d_fall : std_logic_vector(7 downto 0);   -- captures, both edges
     signal sample_r : unsigned(7 downto 0) := (others => '0');
 begin
-    assert SAMPLE_NEGEDGE or not USE_DAC
-        report "adc_dac_bus: USE_DAC needs SAMPLE_NEGEDGE" severity failure;
-
     nphase <= phase + 1;
 
     oe_n_0 <= '0' when not USE_DAC or nphase = 0 else '1';
@@ -108,7 +115,11 @@ begin
     dac_clk <= dclk_pin;
 
     -- Data pins: output and output enable registered on the rising edge in
-    -- the IO cell, input captured on both edges (D_IN_0 rising, D_IN_1 falling).
+    -- the IO cell, input registered on both edges (DDR input): D_IN_0 is
+    -- captured on the rising edge, D_IN_1 on the falling edge. At a rising
+    -- edge the fabric reads the D_IN_0 capture from one cycle earlier and the
+    -- D_IN_1 capture from half a cycle earlier, so both show the same ADC
+    -- sample.
     g_d : for i in 0 to 7 generate
         u_d_io : SB_IO
             generic map (PIN_TYPE => "110100")      -- registered tristate output, registered DDR input
@@ -122,14 +133,17 @@ begin
                 D_IN_1        => d_fall(i)
             );
     end generate;
-    d_io <= d_fall when SAMPLE_NEGEDGE else d_rise;
-
-    -- With the DAC on, only the capture in phase 0 sees the ADC.
+    -- With the DAC on, only the captures in phase 0 see the ADC: the rising
+    -- edge at the start of phase 0 (0a) and the falling edge in its middle (0b).
     process (clk)
     begin
         if rising_edge(clk) then
             if not USE_DAC or phase = 0 then
-                sample_r <= unsigned(d_io);
+                if edge_rise = '1' then
+                    sample_r <= unsigned(d_rise);
+                else
+                    sample_r <= unsigned(d_fall);
+                end if;
             end if;
         end if;
     end process;

@@ -1,4 +1,5 @@
--- Synchronise and debounce an active-low push button; emits a one-cycle pulse on press.
+-- Synchronise and debounce an active-low push button; emits a one-cycle pulse on
+-- press and gives the debounced level (held).
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -10,7 +11,8 @@ entity button is
     port (
         clk     : in  std_logic;
         btn_n   : in  std_logic;
-        pressed : out std_logic
+        pressed : out std_logic;
+        held    : out std_logic           -- '1' while the button is down (debounced)
     );
 end entity;
 
@@ -37,4 +39,5 @@ begin
         end if;
     end process;
     pressed <= press;
+    held    <= state;
 end architecture;
