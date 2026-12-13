@@ -8,10 +8,20 @@
 -- Signal input: ADC08100 on the Olimex iCE40-ADC module (100 MS/s, 8 bit),
 -- plugged into the EVB's 34-pin bus. Set USE_ADC = 0 to use the internal test
 -- waveform instead: a sine sweeping 200 kHz .. 3.2 MHz and back (test_signal.vhd).
+-- The ADC pins are DDR inputs, captured on both clock edges; ADC_RISE selects
+-- which capture is used (0 = falling edge, the default; see adc_dac_bus.vhd).
 --
---   BUT1 : next timebase (100 MS/s divided by 1, 2, 4 ... 32768, then wraps),
---          on release. Held for ~0.7 s: switch the ADC capture edge (falling /
---          rising) instead; the trace is green for falling, cyan for rising.
+-- Display: with USE_DEMOD = 1 (default) the input goes through a 1-bit
+-- narrowband FM receiver for the 10 m band (fm_demod.vhd) and the trace is the
+-- demodulated signal, 20 kS/s, mid-screen = the tuned frequency, up = higher.
+-- USE_DEMOD = 0 shows the input itself at 100 MS/s.
+--
+--   BUT1 : next timebase (sample rate divided by 1, 2, 4 ... 32768, then
+--          wraps), on release. Held for ~0.7 s: next 10 kHz channel instead
+--          (29.510 .. 29.700 MHz, then wraps; starts at 29.600 MHz), and
+--          one more every ~0.34 s while it stays down. The bar at the top
+--          left shows the channel: 1 block = 29.510 MHz, 10 = 29.600 MHz,
+--          20 = 29.700 MHz.
 --   BUT2 : run / hold
 --   LED1 : on when the trace is locked to a real trigger (off = auto-trigger)
 --   LED2 : on while running
@@ -23,11 +33,14 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use ieee.math_real.all;
 
 entity top is
     generic (
         USE_ADC : natural := 1;
         USE_DAC : natural := 1;
+        USE_DEMOD : natural := 1;
+        ADC_RISE  : natural := 0;
         -- shortened by the testbench to keep simulations short
         BTN_LOCKOUT_BITS : positive := 18;   -- button debounce, 2^18 pixel clocks ~ 10 ms
         LONG_PRESS_BITS  : positive := 24;   -- BUT1 long press, 2^24 pixel clocks ~ 0.67 s
@@ -53,6 +66,32 @@ entity top is
 end entity;
 
 architecture rtl of top is
+    -- FM receiver channels: the 10 m FM segment (IARU Region 1), 29.510 ..
+    -- 29.700 MHz in 10 kHz steps, starting at the 29.600 MHz calling channel.
+    -- 29.6 MHz is below 50 MHz, so it is tuned directly at 100 MS/s (with
+    -- USE_DAC = 1 the ADC runs at 25 MS/s and the band aliases to 4.5 .. 4.7 MHz).
+    constant CH_FIRST_KHZ : natural := 29510;
+    constant CH_STEP_KHZ  : natural := 10;
+    constant N_CH         : natural := 20;
+    constant CH_START     : natural := 9;      -- 29.600 MHz
+    type inc_t is array (0 to N_CH - 1) of unsigned(31 downto 0);
+    -- tuning word = f * 2^32 / 100 MHz (< 2^31 below 50 MHz)
+    function lo_table return inc_t is
+        variable t : inc_t;
+    begin
+        for i in t'range loop
+            t(i) := to_unsigned(integer(round(real(CH_FIRST_KHZ + i * CH_STEP_KHZ)
+                                              * 1.0e3 * 2.0**32 / 1.0e8)), 32);
+        end loop;
+        return t;
+    end function;
+    constant LO_INC_TABLE : inc_t := lo_table;
+    function to_sl(b : boolean) return std_logic is
+    begin
+        if b then return '1'; else return '0'; end if;
+    end function;
+    constant RISE : std_logic := to_sl(ADC_RISE /= 0);
+
     -- pixel clock domain
     signal clk_div  : unsigned(1 downto 0) := (others => '0');
     signal clk      : std_logic;
@@ -61,7 +100,9 @@ architecture rtl of top is
     signal but2_p   : std_logic;
     signal but1_h, but1_q : std_logic := '0';
     signal but1_t   : unsigned(LONG_PRESS_BITS downto 0) := (others => '0');  -- BUT1 hold time
-    signal cap_rise : std_logic := '0';     -- ADC capture edge: '0' falling, '1' rising
+    signal freq_idx : unsigned(4 downto 0) := to_unsigned(CH_START, 5);  -- channel
+    signal but1_rep : unsigned(LONG_PRESS_BITS - 2 downto 0) := (others => '0');  -- auto-repeat
+    signal marker   : std_logic;
     signal timebase : unsigned(3 downto 0) := (others => '0');
     signal run      : std_logic := '1';
 
@@ -69,11 +110,16 @@ architecture rtl of top is
     signal s_clk      : std_logic;
     signal s_rst_sync : std_logic_vector(1 downto 0) := "11";
     signal s_rst      : std_logic;
-    signal rise_s1, rise_s : std_logic := '0';
     signal adc_sample, test_sample, sample : unsigned(7 downto 0);
+    signal fi_s1, fi_s : unsigned(4 downto 0) := to_unsigned(CH_START, 5);
+    signal lo_inc     : unsigned(31 downto 0) := (others => '0');
+    signal demod      : unsigned(7 downto 0);
+    signal demod_en   : std_logic;
+    signal src        : unsigned(7 downto 0);
+    signal src_en     : std_logic;
     signal tb_s1, tb_s : unsigned(3 downto 0) := (others => '0');
     signal dec_cnt    : unsigned(14 downto 0) := (others => '0');
-    signal dec_mask   : unsigned(14 downto 0);
+    signal dec_mask   : unsigned(14 downto 0) := (others => '0');
     signal sample_en  : std_logic := '0';
     signal sample_d   : unsigned(7 downto 0) := (others => '0');
 
@@ -118,8 +164,9 @@ begin
         port map (clk => clk, btn_n => BUT2, pressed => but2_p, held => open);
 
     -- BUT1: a short press steps the timebase when released; holding it for
-    -- 2^LONG_PRESS_BITS pixel clocks switches the capture edge right away and
-    -- leaves the timebase alone.
+    -- 2^LONG_PRESS_BITS pixel clocks steps to the next channel right away
+    -- (and again every 2^(LONG_PRESS_BITS - 1) clocks while held) and leaves
+    -- the timebase alone.
     process (clk)
     begin
         if rising_edge(clk) then
@@ -128,11 +175,19 @@ begin
                 if but1_t(LONG_PRESS_BITS) = '0' then
                     but1_t <= but1_t + 1;
                 end if;
-                if but1_t = 2**LONG_PRESS_BITS - 1 then
-                    cap_rise <= not cap_rise;
+                if but1_t(LONG_PRESS_BITS) = '1' then
+                    but1_rep <= but1_rep + 1;
+                end if;
+                if but1_t = 2**LONG_PRESS_BITS - 1 or but1_rep = 2**(LONG_PRESS_BITS - 1) - 1 then
+                    if freq_idx = N_CH - 1 then
+                        freq_idx <= (others => '0');
+                    else
+                        freq_idx <= freq_idx + 1;
+                    end if;
                 end if;
             else
-                but1_t <= (others => '0');
+                but1_t   <= (others => '0');
+                but1_rep <= (others => '0');
                 if but1_q = '1' and but1_t(LONG_PRESS_BITS) = '0' then
                     timebase <= timebase + 1;
                 end if;
@@ -149,8 +204,6 @@ begin
     begin
         if rising_edge(s_clk) then
             s_rst_sync <= s_rst_sync(0) & rst;
-            rise_s1    <= cap_rise;       -- changes only on a button press
-            rise_s     <= rise_s1;
         end if;
     end process;
     s_rst <= s_rst_sync(1);
@@ -162,27 +215,51 @@ begin
         port map (
             clk => s_clk, phase => clk_div, bus_d => adc_d,
             adc_clk => adc_clk, adc_oe_n => adc_oe_n, dac_clk => dac_clk,
-            dac_data => test_sample, edge_rise => rise_s, sample => adc_sample
+            dac_data => test_sample, edge_rise => RISE, sample => adc_sample
         );
     u_sig : entity work.test_signal generic map (SWEEP_BITS => SWEEP_BITS)
         port map (clk => s_clk, sample => test_sample);
     sample <= adc_sample when USE_ADC /= 0 else test_sample;
 
-    -- Timebase: keep one sample every 2^timebase clocks. timebase changes
-    -- rarely, so a 2-FF synchroniser per bit is fine (worst case one odd capture).
-    dec_mask <= shift_left(to_unsigned(1, 15), to_integer(tb_s)) - 1;
+    -- ---- FM receiver: 1-bit input (MSB = at or above mid-scale) ----
+    -- freq_idx changes only on a button press, so a 2-FF synchroniser per bit
+    -- is fine (worst case one odd tuning word for a clock).
+    process (s_clk)
+    begin
+        if rising_edge(s_clk) then
+            fi_s1  <= freq_idx;
+            fi_s   <= fi_s1;
+            lo_inc <= LO_INC_TABLE(to_integer(fi_s));
+        end if;
+    end process;
+
+    g_demod : if USE_DEMOD /= 0 generate
+        u_fm : entity work.fm_demod
+            port map (clk => s_clk, inc => lo_inc, bit_in => sample(7),
+                      demod => demod, demod_en => demod_en);
+        src    <= demod;
+        src_en <= demod_en;
+    else generate
+        src    <= sample;
+        src_en <= '1';
+    end generate;
+
+    -- Timebase: keep one sample in 2^timebase. timebase changes rarely, so a
+    -- 2-FF synchroniser per bit is fine (worst case one odd capture).
     process (s_clk)
     begin
         if rising_edge(s_clk) then
             tb_s1     <= timebase;
             tb_s      <= tb_s1;
-            dec_cnt   <= dec_cnt + 1;
-            if (dec_cnt and dec_mask) = 0 then
-                sample_en <= '1';
-            else
-                sample_en <= '0';
+            dec_mask  <= shift_left(to_unsigned(1, 15), to_integer(tb_s)) - 1;
+            sample_en <= '0';
+            if src_en = '1' then
+                dec_cnt <= dec_cnt + 1;
+                if (dec_cnt and dec_mask) = 0 then
+                    sample_en <= '1';
+                end if;
+                sample_d <= src;
             end if;
-            sample_d  <= sample;
         end if;
     end process;
 
@@ -238,6 +315,11 @@ begin
     grid   <= '1' when (grid_v = '1' and y1(1 downto 0) = 0) or (grid_h = '1' and x1(1 downto 0) = 0) else '0';
     axis   <= '1' when x1 = 320 or y1 = 240 else '0';
 
+    -- Channel: freq_idx + 1 blocks of 6 x 4 px at the top left.
+    marker <= '1' when USE_DEMOD /= 0 and y1 >= 4 and y1 < 8 and x1 >= 8
+                       and x1 < 8 * (to_integer(freq_idx) + 2) and x1(2 downto 0) < 6
+              else '0';
+
     process (clk)
     begin
         if rising_edge(clk) then
@@ -245,11 +327,11 @@ begin
             vga_vs <= vs1;
             if de1 = '0' then
                 vga_r <= "000"; vga_g <= "000"; vga_b <= "000";
-            elsif trace = '1' then                      -- green / cyan (capture edge), yellow when held
-                if run = '1' and cap_rise = '0' then
+            elsif marker = '1' then
+                vga_r <= "111"; vga_g <= "111"; vga_b <= "111";
+            elsif trace = '1' then                      -- green, yellow when held
+                if run = '1' then
                     vga_r <= "000"; vga_g <= "111"; vga_b <= "000";
-                elsif run = '1' then
-                    vga_r <= "000"; vga_g <= "111"; vga_b <= "111";
                 else
                     vga_r <= "111"; vga_g <= "111"; vga_b <= "000";
                 end if;

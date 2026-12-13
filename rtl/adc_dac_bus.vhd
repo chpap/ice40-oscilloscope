@@ -7,10 +7,10 @@
 --   every pin is captured on both edges of the 100 MHz clock (D_IN_0 on the
 --   rising edge, D_IN_1 on the falling edge) and both captures reach the
 --   fabric. The ADC08100 gives one sample per ADC_CLK, so both captures hold
---   the same sample, 5 ns apart; edge_rise picks the one that is used, at run
---   time. The falling edge is the default: that is where the ADC's output is
---   stable on paper, while the rising edge is near the point where it
---   changes. Having both lets you check this on hardware without a rebuild.
+--   the same sample, 5 ns apart; edge_rise picks the one that is used (top's
+--   ADC_RISE generic, `make ADC_RISE=1`). The falling edge is the default:
+--   that is where the ADC's output is stable on paper, while the rising edge
+--   is near the point where it changes.
 --   The buffer's OE (SEL1, bus pin 23) is active low.
 -- THS5641A (iCE40-DAC): latches data on the rising edge of DAC_CLK (bus pin 31
 --   via CLK_E1), tsu = th = 1 ns, clock high >= 4 ns. MODE is strapped low on

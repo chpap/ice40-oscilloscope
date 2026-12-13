@@ -15,10 +15,13 @@ module (TI ADC08100, 8 bit, 100 MS/s) as the input. The internal test waveform
 | buffer OE (SEL1 jumper, active low) | 23 | PIO3_09 | D1 |
 
 The ADC is clocked at 100 MHz, forwarded from the FPGA through a DDR output
-cell. Data is captured in the IO cells on the falling edge of the 100 MHz clock,
-which is where the ADC08100's output (tOD 8.5 ns max + buffer) is stable. If
-the trace shows sparkle or wrong bits on hardware, set `SAMPLE_NEGEDGE => false` in
-`rtl/adc_dac_bus.vhd` (only possible with `USE_DAC=0`).
+cell. D0..D7 are registered DDR inputs (`SB_IO` `PIN_TYPE "110100"`): every
+pin is captured on both edges of the 100 MHz clock, and both captures reach
+the fabric. The ADC08100 gives one sample per clock (100 MS/s is its
+maximum), so the two captures hold the same sample, 5 ns apart. The
+falling-edge capture is used by default, since that is where the ADC08100's
+output (tOD 8.5 ns max + buffer) is stable. If the trace shows sparkle or
+wrong bits on hardware, try the rising edge with `make ADC_RISE=1`.
 
 ## iCE40-DAC (THS5641A)
 
@@ -31,6 +34,58 @@ driven window, and the bus goes back to the ADC. The ADC is therefore read at
 diagram is in `rtl/adc_dac_bus.vhd`. `make USE_DAC=0` leaves the DAC idle
 and reads the ADC at 100 MS/s. Cabling the DAC output to the ADC input shows
 the test waveform through both converters.
+
+## FM receiver (10 m FM)
+
+By default (`USE_DEMOD=1`) the trace shows the output of a 1-bit narrowband
+FM receiver for the 10 m FM segment (`rtl/fm_demod.vhd`). It is built the way
+[How much radio do you actually need?](https://greenforest.io/how-much-radio-do-you-actually-need.html)
+describes:
+
+1. **1 bit.** The sample's MSB: 1 at or above mid-scale, 0 below.
+2. **Mix.** A 32-bit DDS at 100 MHz (23 mHz steps) gives a square-wave LO in
+   quadrature (the signs of cos and sin). Each term of `x * (cos - j sin)` is
+   an XOR of sign bits, so I and Q just count up or down.
+3. **Integrate and dump.** I and Q are summed over 5000 clocks, giving
+   20 kS/s, -3 dB at about +-8.9 kHz and nulls every 20 kHz. The article uses
+   about 259 kS/s for broadcast FM; 10 m FM is narrowband (+-2.5 to 5 kHz
+   deviation, 10 kHz channels), so the window is about 12 times longer.
+4. **FM.** `X = I(n-1)*Q(n) - Q(n-1)*I(n)`, which is `|z|^2 sin(dphi)` with
+   `dphi = 2 pi df / 20 kHz`. It is zero on the channel and positive above it.
+   There is no atan2 or division. The two products are computed one bit per
+   clock, so no wide multiplier is needed.
+5. **Display.** `128 + X/2^17`, clipped to 0..255. Mid-screen is the channel
+   frequency, and higher frequencies go up the screen. In simulation, +1 kHz
+   reads about +37, +2.5 kHz about +83, and the peak is +99 at +5 kHz. A
+   neighbouring channel 10 kHz away gives 0, because the phase step there is
+   exactly 180 degrees. So +-2.5 kHz deviation fills most of the screen and
+   +-5 kHz reaches the top of the discriminator curve.
+
+The article captures a comparator with a DDR input at 336 Mdecisions/s and
+handles 16 lanes per clock, which is why it needs four products and a
+Weaver-style sum and difference. Here there is one ADC sample per clock, so a
+single complex mix already keeps the two sides of the LO apart. As in the
+article, there is no amplitude normalisation and no de-emphasis.
+
+**Tuning.** The receiver starts on 29.600 MHz. A long press on BUT1 (about
+0.7 s) moves up one 10 kHz channel, then one more every 0.34 s while the
+button stays down. It covers 29.510 to 29.700 MHz (the IARU Region 1 FM
+segment) and wraps back to 29.510. A bar at the top left shows the channel:
+1 block is 29.510, 10 is 29.600, and 20 is 29.700. The constants are
+`CH_FIRST_KHZ`, `CH_STEP_KHZ`, `N_CH` and `CH_START` in `rtl/top.vhd`.
+29.6 MHz is below the 50 MHz Nyquist limit at 100 MS/s, so it is tuned
+directly.
+
+**Build it with `USE_DAC=0` for the radio.** With the DAC on, the ADC is read
+at 25 MS/s, and the band aliases to 4.5 to 4.7 MHz with a weaker image.
+
+**Front end.** A 1-bit receiver only works when the wanted signal dominates
+everything else in the ADC's bandwidth. An antenna needs a 10 m band-pass
+filter and gain in front of the iCE40-ADC.
+
+The timebase divides the receiver's 20 kS/s. One screen (640 samples) is
+32 ms at the fastest setting. `make USE_DEMOD=0` gives the plain oscilloscope
+at 100 MS/s.
 
 ## Test waveform
 
@@ -61,6 +116,7 @@ rtl/top.vhd               clocking, controls, rendering
 rtl/vga_timing.vhd        640x480@60 sync generator
 rtl/scope_capture.vhd     triggered capture into a ping-pong BRAM buffer
 rtl/adc_dac_bus.vhd       shared ADC08100 / THS5641A bus: clocks, turnaround, capture
+rtl/fm_demod.vhd          1-bit NBFM receiver: DDS I/Q mix, integrate-and-dump, cross product
 rtl/ice40_pkg.vhd         SB_IO component declaration
 rtl/test_signal.vhd       internal test waveform (`make USE_ADC=0`)
 rtl/button.vhd            button sync/debounce
@@ -74,7 +130,8 @@ sim/vga_view.py           live VGA screen for the simulation (GTK 3)
 
 | Control | Function |
 |---------|----------|
-| BUT1 | next timebase: 100 MS/s divided by 1, 2, 4 ... 32768 (down to ~3 kS/s), then wraps |
+| BUT1 | next timebase, on release: sample rate (20 kS/s receiver output, or 100 MS/s with `USE_DEMOD=0`) divided by 1, 2, 4 ... 32768, then wraps |
+| BUT1 held ~0.7 s | next 10 kHz channel, 29.510 .. 29.700 MHz (repeats every 0.34 s while held; bar at the top left) |
 | BUT2 | run / hold (trace turns yellow while held) |
 | LED1 | on when locked to a real trigger, off when auto-triggering |
 | LED2 | on while running |
@@ -90,6 +147,8 @@ flow as the Olimex demo: yosys, nextpnr-ice40, icepack.
 ```sh
 make            # build/scope.bin
 make USE_ADC=0  # internal test waveform instead of the ADC (run `make clean` first)
+make USE_DEMOD=0  # plain oscilloscope instead of the FM receiver (`make clean` first)
+make ADC_RISE=1   # use the ADC data's rising-edge capture (`make clean` first)
 make rpt        # optional icetime report
 make prog       # program with iceprogduino (OLIMEXINO-32U4 as programmer)
 ```

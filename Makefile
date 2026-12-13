@@ -11,7 +11,7 @@ DEVICE  = hx8k
 PACKAGE = ct256
 # Analysis order matters for VHDL: entities before the units that instantiate them.
 SRC     = rtl/ice40_pkg.vhd rtl/button.vhd rtl/vga_timing.vhd rtl/test_signal.vhd rtl/adc_dac_bus.vhd \
-          rtl/scope_capture.vhd rtl/top.vhd
+          rtl/fm_demod.vhd rtl/scope_capture.vhd rtl/top.vhd
 GHDL_FLAGS = --std=08 -Wno-binding
 BUILD   = build
 # USE_ADC=0 builds with the internal test waveform instead of the iCE40-ADC module
@@ -19,6 +19,12 @@ BUILD   = build
 USE_ADC ?= 1
 # USE_DAC=0 leaves the iCE40-DAC idle and samples the ADC on every 100 MHz clock.
 USE_DAC ?= 1
+# USE_DEMOD=0 shows the input itself instead of the FM receiver's output.
+USE_DEMOD ?= 1
+# ADC_RISE=1 uses the rising-edge capture of the ADC data (DDR input) instead
+# of the falling-edge one.
+ADC_RISE ?= 0
+VARIANT = -gUSE_ADC=$(USE_ADC) -gUSE_DAC=$(USE_DAC) -gUSE_DEMOD=$(USE_DEMOD) -gADC_RISE=$(ADC_RISE)
 
 YOSYS   ?= yosys
 GHDL_MODULE ?= -m ghdl
@@ -34,7 +40,7 @@ all: $(BUILD)/$(PROJ).bin
 $(BUILD)/$(PROJ).json: $(SRC)
 	@mkdir -p $(BUILD)
 	$(YOSYS) $(GHDL_MODULE) -q -l $(BUILD)/yosys.log \
-	  -p 'ghdl $(GHDL_FLAGS) -gUSE_ADC=$(USE_ADC) -gUSE_DAC=$(USE_DAC) $(SRC) -e $(TOP); synth_ice40 -top $(TOP) -json $@'
+	  -p 'ghdl $(GHDL_FLAGS) $(VARIANT) $(SRC) -e $(TOP); synth_ice40 -top $(TOP) -json $@'
 
 $(BUILD)/$(PROJ).asc: $(BUILD)/$(PROJ).json $(PIN_DEF)
 	$(NEXTPNR) --$(DEVICE) --package $(PACKAGE) --json $< --pcf $(PIN_DEF) --asc $@
@@ -59,7 +65,7 @@ prog: $(BUILD)/$(PROJ).bin
 #             GTK 3 or 4 via PyGObject) fed through a named pipe. No waveform.
 #             It looks for a Python that has PyGObject (PYTHON first, then
 #             Homebrew and system ones) and prints install steps if none has.
-# USE_ADC / USE_DAC select the same variants as the build.
+# USE_ADC / USE_DAC / USE_DEMOD / ADC_RISE select the same variants as the build.
 # STOP_TIME=5ms ends the run early (the full self-check takes ~67 ms of
 # simulated time, a few minutes). WAVE_OPT= (empty) dumps every signal.
 # Works with every GHDL backend: GHDL runs inside build/sim, so the LLVM/GCC
@@ -73,7 +79,7 @@ WAVE    ?= ghw
 WAVES    = waves
 WAVE_OPT ?= sim/waves.opt
 STOP_TIME ?=
-SIM_OPTS = --ieee-asserts=disable-at-0 -gUSE_ADC=$(USE_ADC) -gUSE_DAC=$(USE_DAC) \
+SIM_OPTS = --ieee-asserts=disable-at-0 $(VARIANT) \
            $(if $(STOP_TIME),--stop-time=$(STOP_TIME))
 sim_run  = cd $(SIM_DIR) && if [ -x ./$(SIM_TOP) ]; then exec ./$(SIM_TOP) $(SIM_OPTS) $(1); \
            else exec $(GHDL) -r $(SIM_FLAGS) $(SIM_TOP) $(SIM_OPTS) $(1); fi

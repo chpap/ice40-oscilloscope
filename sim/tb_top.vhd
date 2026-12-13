@@ -7,19 +7,26 @@
 --              The analog input of the ADC is the DAC output (loopback, like a
 --              cable from the DAC BNC to the ADC input; a triangle with
 --              USE_DAC = 0), a constant level while the auto-trigger is tested,
---              or a 3-step staircase that changes on every ADC sample.
+--              a 3-step staircase that changes on every ADC sample, or an FM
+--              signal in the 10 m band (carrier + 1 kHz tone).
 --   BUT1/BUT2  bouncy presses: each must count exactly once. A long BUT1
---              press switches the ADC capture edge (trace green / cyan).
+--              press steps the FM receiver to the next 10 kHz channel.
 -- Checks: VGA sync timing, trace pixels on screen, LED1 (trigger) and LED2
 -- (run, also checks the debounce), run/hold colour, auto-trigger, ADC/DAC
 -- bus turnaround (no contention), DAC setup/hold and the values sent to the
 -- DAC (the test sine, which must sweep its whole frequency range). BUT1
 -- steps through all 16 timebases; the timebase itself is not visible on the
 -- pins, so look at dut/timebase and dut/sample_en in the waveform.
--- Both ADC capture edges are checked with the staircase input (USE_ADC = 1,
--- USE_DAC = 0): at the fastest timebase every ADC sample is one screen column,
--- so the number of trace pixels in a frame is known exactly, and it only
--- comes out right if each sample is captured once and in order.
+-- USE_DEMOD = 0 (input shown directly), USE_ADC = 1, USE_DAC = 0: the
+-- staircase input checks the ADC capture (ADC_RISE selects the edge). At the
+-- fastest timebase every ADC sample is one screen column, so the number of
+-- trace pixels in a frame is known exactly, and it only comes out right if
+-- each sample is captured once and in order.
+-- USE_DEMOD = 1 (FM receiver shown): the channel bar must show 29.600 MHz at
+-- power-up and 29.610 MHz after a long press, and with USE_ADC = 1,
+-- USE_DAC = 0 an FM input on 29.610 MHz must give a flat trace at mid-screen
+-- when unmodulated, a flat trace above mid-screen 1 kHz higher, and a 1 kHz
+-- tone with +-2.5 kHz deviation across most of the screen.
 --
 -- Everything is checked from the pins only (no VHDL-2008 external names), so
 -- the testbench runs the same on GHDL's mcode and LLVM backends.
@@ -29,11 +36,14 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use ieee.math_real.all;
 
 entity tb_top is
     generic (
         USE_ADC : natural := 1;
         USE_DAC : natural := 1;
+        USE_DEMOD : natural := 1;
+        ADC_RISE  : natural := 0;
         -- If set, the visible picture is streamed to this file or named pipe
         -- for sim/vga_view.py: one record per line, 2 bytes line number (big
         -- endian) + 640 x 3 bytes R, G, B (0..7).
@@ -74,6 +84,9 @@ architecture sim of tb_top is
     signal analog    : unsigned(7 downto 0) := to_unsigned(128, 8);  -- ADC input level
     signal use_const : boolean := false;       -- true: constant ADC input
     signal use_stair : boolean := false;       -- true: staircase, one step per ADC sample
+    signal use_fm    : boolean := false;       -- true: FM signal
+    signal fm_fc     : natural := 29_610_000;  -- FM carrier, Hz
+    signal fm_dev    : natural := 0;           -- FM deviation (1 kHz tone), Hz
     signal adc_pipe0, adc_pipe1, adc_pipe2 : unsigned(7 downto 0) := (others => '0');
     signal adc_out   : std_logic_vector(7 downto 0) := (others => '0');
     signal buf_oe_n  : std_logic := '1';       -- 74ALVC244 OE after its delay
@@ -99,7 +112,9 @@ architecture sim of tb_top is
 
     signal frames      : natural := 0;
     signal trace_px    : natural := 0;         -- green trace pixels in the last full frame
-    signal rise_px     : natural := 0;         -- cyan trace pixels (rising-edge capture)
+    signal white_px    : natural := 0;         -- tuning marker pixels
+    signal row_min     : integer := 0;         -- highest and lowest screen row with
+    signal row_max     : integer := 0;         -- green trace pixels
     signal held_px     : natural := 0;         -- yellow trace pixels in the last full frame
     signal held_total  : natural := 0;
     signal pix_clk     : std_logic := '0';     -- pixel sampling clock (see below)
@@ -114,7 +129,7 @@ begin
 
     dut : entity work.top
         generic map (
-            USE_ADC => USE_ADC, USE_DAC => USE_DAC,
+            USE_ADC => USE_ADC, USE_DAC => USE_DAC, USE_DEMOD => USE_DEMOD, ADC_RISE => ADC_RISE,
             BTN_LOCKOUT_BITS => LOCKOUT, LONG_PRESS_BITS => LONG,
             AUTO_BITS => AUTO, SWEEP_BITS => SWEEP
         )
@@ -146,14 +161,23 @@ begin
 
     -- ADC08100: samples on the CLK falling edge, data out 2.5 clocks later,
     -- tOD after the rising edge. The staircase input steps 60, 110, 160 on
-    -- every sample.
+    -- every sample. The FM signal is 128 +- 100 at fm_fc + fm_dev * sin(1 kHz).
     process (adc_clk)
-        variable k : natural range 0 to 2 := 0;
+        variable k  : natural range 0 to 2 := 0;
+        variable ph : real := 0.0;
+        variable f  : real;
     begin
         if falling_edge(adc_clk) then
+            f  := real(fm_fc) + real(fm_dev) * sin(MATH_2_PI * 1.0e3 * real(now / 1 ns) * 1.0e-9);
+            ph := ph + MATH_2_PI * f * 1.0e-8;
+            if ph >= MATH_2_PI then
+                ph := ph - MATH_2_PI;
+            end if;
             if use_stair then
                 k := (k + 1) mod 3;
                 adc_pipe0 <= to_unsigned(60 + 50 * k, 8);
+            elsif use_fm and not use_const then
+                adc_pipe0 <= to_unsigned(integer(round(128.0 + 100.0 * sin(ph))), 8);
             else
                 adc_pipe0 <= analog;
             end if;
@@ -318,24 +342,41 @@ begin
 
     -- Pixel statistics per frame.
     process (pix_clk, vga_vs)
-        variable tr, rs, hl : natural := 0;
+        variable tr, wh, hl : natural := 0;
+        variable y, y_min, y_max : integer := 0;
+        variable hs_q, vs_q : std_logic := '1';
     begin
         if rising_edge(pix_clk) then
+            -- screen row, from the sync pulses as in the VGA monitor below
+            if vs_q = '0' and vga_vs = '1' then
+                y := -33;
+            end if;
+            if hs_q = '0' and vga_hs = '1' then
+                y := y + 1;
+            end if;
+            hs_q := vga_hs;
+            vs_q := vga_vs;
             if vga_r = "000" and vga_g = "111" and vga_b = "000" then
                 tr := tr + 1;
-            elsif vga_r = "000" and vga_g = "111" and vga_b = "111" then
-                rs := rs + 1;
+                if y < y_min then y_min := y; end if;
+                if y > y_max then y_max := y; end if;
+            elsif vga_r = "111" and vga_g = "111" and vga_b = "111" then
+                wh := wh + 1;
             elsif vga_r = "111" and vga_g = "111" and vga_b = "000" then
                 hl := hl + 1;
             end if;
         end if;
         if falling_edge(vga_vs) then
             trace_px   <= tr;
-            rise_px    <= rs;
+            white_px   <= wh;
+            row_min    <= y_min;
+            row_max    <= y_max;
             held_px    <= hl;
             held_total <= held_total + hl;
             tr := 0;
-            rs := 0;
+            wh := 0;
+            y_min := 1000;
+            y_max := -1000;
             hl := 0;
         end if;
     end process;
@@ -448,36 +489,51 @@ begin
             return n;
         end function;
 
-        function edge_name(rising : boolean) return string is
-        begin
-            if rising then return "rising"; else return "falling"; end if;
-        end function;
-
-        -- Wait up to n frames for a frame with exactly px pixels of the
-        -- staircase in the trace colour of the given edge.
-        procedure check_stair(rising : boolean; n : positive) is
+        -- Wait up to n frames for a frame with exactly the staircase's pixels.
+        procedure check_stair(n : positive) is
             variable got : natural;
         begin
             for i in 1 to n loop
                 wait_frames(1);
-                if rising then got := rise_px; else got := trace_px; end if;
+                got := trace_px;
                 exit when got = stair_pixels;
             end loop;
-            report "staircase, " & edge_name(rising) & " edge: "
-                & integer'image(got) & " trace pixels, expected " & integer'image(stair_pixels);
-            check(got = stair_pixels, "staircase on the " & edge_name(rising)
-                & " edge: " & integer'image(got) & " trace pixels, expected "
+            report "staircase: " & integer'image(got) & " trace pixels, expected "
+                & integer'image(stair_pixels);
+            check(got = stair_pixels, "staircase: " & integer'image(got) & " trace pixels, expected "
                 & integer'image(stair_pixels) & " (samples lost, repeated or out of order)");
         end procedure;
+
+        -- Wait up to n frames for a frame whose green trace lies between rows
+        -- lo_max .. hi_min at least and within lo_min .. hi_max (row 239 is
+        -- mid-scale, smaller rows are higher on screen).
+        procedure check_rows(msg : string; top_lo, top_hi, bot_lo, bot_hi : integer; n : positive) is
+        begin
+            for i in 1 to n loop
+                wait_frames(1);
+                exit when row_min >= top_lo and row_min <= top_hi and row_max >= bot_lo and row_max <= bot_hi;
+            end loop;
+            report msg & ": trace rows " & integer'image(row_min) & " .. " & integer'image(row_max);
+            check(row_min >= top_lo and row_min <= top_hi and row_max >= bot_lo and row_max <= bot_hi,
+                msg & ": trace rows " & integer'image(row_min) & " .. " & integer'image(row_max)
+                & ", expected top in " & integer'image(top_lo) & " .. " & integer'image(top_hi)
+                & ", bottom in " & integer'image(bot_lo) & " .. " & integer'image(bot_hi));
+        end procedure;
     begin
-        report "tb_top: USE_ADC=" & integer'image(USE_ADC) & " USE_DAC=" & integer'image(USE_DAC);
+        report "tb_top: USE_ADC=" & integer'image(USE_ADC) & " USE_DAC=" & integer'image(USE_DAC)
+            & " USE_DEMOD=" & integer'image(USE_DEMOD) & " ADC_RISE=" & integer'image(ADC_RISE);
 
         -- 1. Power-up: two frames so a capture is on screen.
         wait_frames(2);
         report "frame " & integer'image(frames) & ": trace pixels " & integer'image(trace_px);
         check(trace_px >= 640, "fewer than 640 trace pixels in a frame: " & integer'image(trace_px));
         check(led2 = '1', "LED2 (run) should be on after power-up");
-        check(led1 = '1', "LED1 (triggered) should be on: the input crosses mid-scale");
+        if USE_DEMOD = 0 then
+            check(led1 = '1', "LED1 (triggered) should be on: the input crosses mid-scale");
+        else
+            check(white_px = 240, "channel bar should show 29.600 MHz (10 blocks, 240 px), has "
+                & integer'image(white_px) & " px");
+        end if;
         if USE_DAC /= 0 then
             check(dac_count > 100000, "DAC was not updated");
         else
@@ -487,7 +543,11 @@ begin
         -- 2. BUT2: hold, then run again.
         press(but2);
         check(led2 = '0', "LED2 should turn off on hold");
-        wait for 8 ms;                         -- half a frame of yellow trace
+        if USE_DEMOD = 0 then
+            wait for 8 ms;                     -- half a frame of yellow trace
+        else
+            wait for 17 ms;                    -- a whole frame: the trace can be flat
+        end if;
         press(but2);
         check(led2 = '1', "LED2 should turn back on");
 
@@ -498,35 +558,51 @@ begin
         end loop;
         check(led2 = '1', "LED2 changed while pressing BUT1");
 
-        -- 4. Capture edges. With the ADC alone, the staircase checks every
-        --    sample on the falling edge, then (long BUT1 press) on the rising
-        --    edge, whose trace is cyan. A long press must not change the
-        --    timebase, which the exact pixel count also checks. Otherwise
-        --    only the trace colour is checked.
-        if USE_ADC /= 0 and USE_DAC = 0 then
-            use_stair <= true;
-            check_stair(false, 3);
-        end if;
-        long_press(but1);
-        if USE_ADC /= 0 and USE_DAC = 0 then
-            check_stair(true, 3);
-            use_stair <= false;
+        -- 4. Long BUT1 press: next tuning frequency; the timebase must stay.
+        if USE_DEMOD = 0 then
+            -- Input shown directly: the staircase checks every ADC sample, before
+            -- and after the long press (which must not change the timebase).
+            if USE_ADC /= 0 and USE_DAC = 0 then
+                use_stair <= true;
+                check_stair(3);
+            end if;
+            long_press(but1);
+            if USE_ADC /= 0 and USE_DAC = 0 then
+                check_stair(3);
+                use_stair <= false;
+            end if;
         else
+            -- FM receiver: next channel, 29.610 MHz, where the FM input is.
+            -- One capture (640 samples at 20 kS/s) takes 32 ms, about two
+            -- frames, so each check waits up to 6 frames.
+            if USE_ADC /= 0 and USE_DAC = 0 then
+                use_fm <= true;
+            end if;
+            long_press(but1);
             wait_frames(2);
-            check(rise_px >= 640, "fewer than 640 cyan trace pixels after a long BUT1 press: "
-                & integer'image(rise_px));
+            check(white_px = 264, "channel bar should show 29.610 MHz (11 blocks, 264 px), has "
+                & integer'image(white_px) & " px");
+            if USE_ADC /= 0 and USE_DAC = 0 then
+                -- unmodulated carrier on the channel: flat at mid-screen
+                check_rows("FM carrier at 29.610 MHz", 225, 245, 233, 255, 6);
+                -- 1 kHz higher: flat, above mid-screen
+                fm_fc <= 29_611_000;
+                check_rows("FM carrier at 29.611 MHz", 140, 205, 150, 215, 6);
+                -- 1 kHz tone, +-2.5 kHz: swings across most of the screen
+                fm_fc  <= 29_610_000;
+                fm_dev <= 2_500;
+                check_rows("FM 1 kHz tone, +-2.5 kHz", 0, 140, 340, 479, 6);
+                check(led1 = '1', "LED1 should be on: the demodulated tone crosses mid-scale");
+            end if;
         end if;
-        check(trace_px = 0, "green trace pixels with the rising edge selected: "
-            & integer'image(trace_px));
-        long_press(but1);
-        wait_frames(2);
-        check(trace_px >= 640 and rise_px = 0, "trace did not turn green after a second long press");
         check(led2 = '1', "LED2 changed while long-pressing BUT1");
 
         -- 5. Auto-trigger: a flat input never crosses mid-scale, so once the
         --    current capture has been shown the next one is auto-triggered.
-        --    (USE_ADC = 0 shows the internal waveform, which always crosses.)
-        if USE_ADC /= 0 then
+        --    (USE_ADC = 0 shows the internal waveform, which always crosses.
+        --    With the FM receiver shown, only the FM tone input is known to
+        --    cross mid-scale, so this needs USE_ADC = 1, USE_DAC = 0.)
+        if USE_ADC /= 0 and (USE_DEMOD = 0 or USE_DAC = 0) then
             use_const <= true;
             wait until led1 = '0' for 2 * 525 * 800 * T_PIX;
             check(led1 = '0', "LED1 should turn off when only auto-triggering");

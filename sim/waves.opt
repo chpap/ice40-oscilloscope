@@ -33,3 +33,14 @@ $ version 1.1
 /tb_top/dut/u_cap/state
 /tb_top/dut/u_cap/wr_bank
 /tb_top/dut/u_cap/wr_idx
+/tb_top/use_stair
+/tb_top/use_fm
+/tb_top/fm_fc
+/tb_top/fm_dev
+/tb_top/white_px
+/tb_top/row_min
+/tb_top/row_max
+/tb_top/dut/freq_idx
+/tb_top/dut/lo_inc
+/tb_top/dut/demod
+/tb_top/dut/demod_en
