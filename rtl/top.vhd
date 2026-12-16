@@ -11,8 +11,9 @@
 -- The ADC pins are DDR inputs, captured on both clock edges; ADC_RISE selects
 -- which capture is used (0 = falling edge, the default; see adc_dac_bus.vhd).
 --
--- Display: with USE_DEMOD = 1 (default) the input goes through a 1-bit
--- narrowband FM receiver for the 10 m band (fm_demod.vhd) and the trace is the
+-- Display: with USE_DEMOD = 1 (default) the input goes through an 8-bit
+-- narrowband FM receiver for the 10 m band (fm_demod.vhd: sine/cosine NCO
+-- mixer, integrate-and-dump, CORDIC phase difference) and the trace is the
 -- demodulated signal, 20 kS/s, mid-screen = the tuned frequency, up = higher.
 -- USE_DEMOD = 0 shows the input itself at 100 MS/s.
 --
@@ -221,7 +222,7 @@ begin
         port map (clk => s_clk, sample => test_sample);
     sample <= adc_sample when USE_ADC /= 0 else test_sample;
 
-    -- ---- FM receiver: 1-bit input (MSB = at or above mid-scale) ----
+    -- ---- FM receiver: full 8-bit samples ----
     -- freq_idx changes only on a button press, so a 2-FF synchroniser per bit
     -- is fine (worst case one odd tuning word for a clock).
     process (s_clk)
@@ -235,7 +236,7 @@ begin
 
     g_demod : if USE_DEMOD /= 0 generate
         u_fm : entity work.fm_demod
-            port map (clk => s_clk, inc => lo_inc, bit_in => sample(7),
+            port map (clk => s_clk, inc => lo_inc, x_in => sample,
                       demod => demod, demod_en => demod_en);
         src    <= demod;
         src_en <= demod_en;

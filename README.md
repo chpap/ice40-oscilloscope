@@ -37,35 +37,31 @@ the test waveform through both converters.
 
 ## FM receiver (10 m FM)
 
-By default (`USE_DEMOD=1`) the trace shows the output of a 1-bit narrowband
-FM receiver for the 10 m FM segment (`rtl/fm_demod.vhd`). It is built the way
-[How much radio do you actually need?](https://greenforest.io/how-much-radio-do-you-actually-need.html)
-describes:
+By default (`USE_DEMOD=1`) the trace shows the output of an 8-bit
+narrowband FM receiver for the 10 m FM segment (`rtl/fm_demod.vhd`):
 
-1. **1 bit.** The sample's MSB: 1 at or above mid-scale, 0 below.
-2. **Mix.** A 32-bit DDS at 100 MHz (23 mHz steps) gives a square-wave LO in
-   quadrature (the signs of cos and sin). Each term of `x * (cos - j sin)` is
-   an XOR of sign bits, so I and Q just count up or down.
+1. **8 bits.** The full ADC sample, as a signed value (offset binary with the
+   MSB flipped, so mid-scale is 0).
+2. **Mix.** A 32-bit NCO at 100 MHz (23 mHz steps). The top 8 bits of its
+   phase address a 256-entry table in one block RAM holding cos and -sin
+   (8-bit signed, amplitude 127). `I = x * cos` and `Q = x * (-sin)` come
+   from two pipelined 8 x 8 shift-and-add multipliers, since the iCE40HX
+   has no DSP blocks.
 3. **Integrate and dump.** I and Q are summed over 5000 clocks, giving
-   20 kS/s, -3 dB at about +-8.9 kHz and nulls every 20 kHz. The article uses
-   about 259 kS/s for broadcast FM; 10 m FM is narrowband (+-2.5 to 5 kHz
-   deviation, 10 kHz channels), so the window is about 12 times longer.
-4. **FM.** `X = I(n-1)*Q(n) - Q(n-1)*I(n)`, which is `|z|^2 sin(dphi)` with
-   `dphi = 2 pi df / 20 kHz`. It is zero on the channel and positive above it.
-   There is no atan2 or division. The two products are computed one bit per
-   clock, so no wide multiplier is needed.
-5. **Display.** `128 + X/2^17`, clipped to 0..255. Mid-screen is the channel
-   frequency, and higher frequencies go up the screen. In simulation, +1 kHz
-   reads about +37, +2.5 kHz about +83, and the peak is +99 at +5 kHz. A
-   neighbouring channel 10 kHz away gives 0, because the phase step there is
-   exactly 180 degrees. So +-2.5 kHz deviation fills most of the screen and
-   +-5 kHz reaches the top of the discriminator curve.
+   20 kS/s, -3 dB at about +-8.9 kHz and nulls every 20 kHz.
+4. **Phase.** A CORDIC in vectoring mode finds the angle of each dumped
+   `I + jQ` as a 16-bit fraction of a turn. It shifts one bit per clock, so
+   there is no barrel shifter, and takes about 150 of the 5000 clocks.
+5. **FM.** `dphi = angle(n) - angle(n-1)`, wrapping at +-180 degrees, so
+   `df = dphi / 2^16 * 20 kHz`. It is zero on the channel, positive above
+   it, linear within +-10 kHz and does not depend on the signal level.
+6. **Display.** `128 + dphi/2^7`, clipped to 0..255. Mid-screen is the
+   channel frequency and higher frequencies go up the screen: 1 kHz is
+   about 26 steps, and +-5 kHz deviation fills the screen. The scale is the
+   `SHIFT` generic of `fm_demod`.
 
-The article captures a comparator with a DDR input at 336 Mdecisions/s and
-handles 16 lanes per clock, which is why it needs four products and a
-Weaver-style sum and difference. Here there is one ADC sample per clock, so a
-single complex mix already keeps the two sides of the LO apart. As in the
-article, there is no amplitude normalisation and no de-emphasis.
+There is no de-emphasis and no squelch: with no signal the phase is random
+and the trace shows noise.
 
 **Tuning.** The receiver starts on 29.600 MHz. A long press on BUT1 (about
 0.7 s) moves up one 10 kHz channel, then one more every 0.34 s while the
@@ -79,9 +75,9 @@ directly.
 **Build it with `USE_DAC=0` for the radio.** With the DAC on, the ADC is read
 at 25 MS/s, and the band aliases to 4.5 to 4.7 MHz with a weaker image.
 
-**Front end.** A 1-bit receiver only works when the wanted signal dominates
-everything else in the ADC's bandwidth. An antenna needs a 10 m band-pass
-filter and gain in front of the iCE40-ADC.
+**Front end.** An antenna needs a 10 m band-pass filter and gain in front
+of the iCE40-ADC; strong signals elsewhere in the 50 MHz bandwidth still
+use up the 8-bit range.
 
 The timebase divides the receiver's 20 kS/s. One screen (640 samples) is
 32 ms at the fastest setting. `make USE_DEMOD=0` gives the plain oscilloscope
@@ -116,7 +112,7 @@ rtl/top.vhd               clocking, controls, rendering
 rtl/vga_timing.vhd        640x480@60 sync generator
 rtl/scope_capture.vhd     triggered capture into a ping-pong BRAM buffer
 rtl/adc_dac_bus.vhd       shared ADC08100 / THS5641A bus: clocks, turnaround, capture
-rtl/fm_demod.vhd          1-bit NBFM receiver: DDS I/Q mix, integrate-and-dump, cross product
+rtl/fm_demod.vhd          8-bit NBFM receiver: sin/cos NCO mix, integrate-and-dump, CORDIC phase difference
 rtl/ice40_pkg.vhd         SB_IO component declaration
 rtl/test_signal.vhd       internal test waveform (`make USE_ADC=0`)
 rtl/button.vhd            button sync/debounce
