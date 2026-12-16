@@ -3,7 +3,7 @@
 A VGA oscilloscope for the **Olimex iCE40HX8K-EVB** (iCE40HX8K-CT256) with the
 **iCE40-IO** add-on board providing the VGA connector and the **iCE40-ADC**
 module (TI ADC08100, 8 bit, 100 MS/s) as the input. The internal test waveform
-(a 26.5 MHz FM signal, see below) is also sent to an **iCE40-DAC** module (TI THS5641A) on the same bus. Output is 640x480 @ 60 Hz,
+(a 29.6 MHz FM signal, see below) is also sent to an **iCE40-DAC** module (TI THS5641A) on the same bus. Output is 640x480 @ 60 Hz,
 3 bits per colour.
 
 ## ADC08100 wiring
@@ -70,8 +70,7 @@ segment) and wraps back to 29.510. A bar at the top left shows the channel:
 1 block is 29.510, 10 is 29.600, and 20 is 29.700. The constants are
 `CH_FIRST_KHZ`, `CH_STEP_KHZ`, `N_CH` and `CH_START` in `rtl/top.vhd`.
 29.6 MHz is below the 50 MHz Nyquist limit at 100 MS/s, so it is tuned
-directly. With `USE_ADC=0` the same 20 channels are 26.410 to 26.600 MHz
-and the receiver starts on the 26.500 MHz test signal.
+directly.
 
 **Build it with `USE_DAC=0` for the radio.** With the DAC on, the ADC is read
 at 25 MS/s, and the band aliases to 4.5 to 4.7 MHz with a weaker image.
@@ -86,7 +85,7 @@ at 100 MS/s.
 
 ## Test waveform
 
-`rtl/test_signal.vhd` makes an FM signal for the receiver: a 26.5 MHz sine
+`rtl/test_signal.vhd` makes an FM signal for the receiver: a 29.6 MHz sine
 carrier (128 +- 100 on the 8-bit scale), frequency modulated by a 1 kHz tone
 with +-2.5 kHz peak deviation, at one sample per 100 MHz clock. The carrier
 comes from a 32-bit phase accumulator and a 1024-entry sine table in block
@@ -94,11 +93,11 @@ RAM. The tone has its own phase accumulator and a 256-entry table that holds
 the deviation directly as a tuning-word offset, so no multiplier is needed.
 The generics `F_CARRIER_HZ`, `F_TONE_HZ` and `DEV_HZ` set the three values.
 
-`make USE_ADC=0` feeds it to the receiver, which then starts on 26.500 MHz,
-so the trace shows the 1 kHz tone at about +-64 steps. With `USE_DEMOD=0`
-the scope shows the carrier itself (about 3.8 samples per period). With
+`make USE_ADC=0` feeds it to the receiver, which starts on the same
+29.600 MHz channel, so the trace shows the 1 kHz tone at about +-64 steps. With `USE_DEMOD=0`
+the scope shows the carrier itself (about 3.4 samples per period). With
 `USE_DAC=1` it is also sent to the DAC, which is updated at 25 MS/s, so the
-DAC output is the carrier aliased to 1.5 MHz.
+DAC output is the carrier aliased to 4.6 MHz.
 
 ## References
 
@@ -183,7 +182,7 @@ back to the ADC input. It checks the VGA sync timing, that a trace is drawn,
 LED1/LED2, run/hold colours, auto-trigger, bus turnaround (no contention),
 DAC setup/hold and the values sent to the DAC, and ends with PASS or FAIL.
 (The DAC value check was written for the old 200 kHz .. 3.2 MHz sine sweep
-and has not been updated for the 26.5 MHz FM test signal.)
+and has not been updated for the 29.6 MHz FM test signal.)
 The full run is about 67 ms of simulated time (four VGA frames) and takes
 2 to 5 minutes; the button debounce and auto-trigger timeouts are shortened
 through generics. The testbench only looks at the FPGA pins (no VHDL-2008

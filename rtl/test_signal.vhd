@@ -13,10 +13,10 @@
 --            tuning-word offset, so no multiplier is needed. The offset is
 --            added to the carrier's tuning word every clock.
 --
--- Default: 26.5 MHz carrier, 1 kHz tone, +-2.5 kHz deviation (narrowband FM).
--- 26.5 MHz is below 50 MHz, so at 100 MS/s it is a plain (if coarse: ~3.8
--- samples per period) sine. The DAC is only updated at 25 MS/s, so there
--- the carrier aliases to 1.5 MHz.
+-- Default: 29.6 MHz carrier (the receiver's start channel), 1 kHz tone,
+-- +-2.5 kHz deviation (narrowband FM). 29.6 MHz is below 50 MHz, so at
+-- 100 MS/s it is a plain (if coarse: ~3.4 samples per period) sine. The DAC
+-- is only updated at 25 MS/s, so there the carrier aliases to 4.6 MHz.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -24,7 +24,7 @@ use ieee.math_real.all;
 
 entity test_signal is
     generic (
-        F_CARRIER_HZ : natural := 26_500_000;   -- < 50 MHz
+        F_CARRIER_HZ : natural := 29_600_000;   -- < 50 MHz
         F_TONE_HZ    : natural := 1_000;
         DEV_HZ       : natural := 2_500         -- peak deviation, < 1 MHz
     );
