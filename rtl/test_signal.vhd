@@ -1,18 +1,22 @@
 -- Internal test waveform (select with the USE_ADC=0 generic on top; with
 -- USE_DAC=1 it also goes to the iCE40-DAC).
 --
--- A pure sine, 8-bit unsigned (128 +- 100), one sample per 100 MHz clock,
--- whose frequency sweeps up and down continuously between F_LO and F_HI.
+-- An FM signal for the receiver: a sine carrier at F_CARRIER_HZ, frequency
+-- modulated by a sine tone of F_TONE_HZ with a peak deviation of DEV_HZ.
+-- 8-bit unsigned (128 +- 100), one sample per 100 MHz clock.
 --
---   Phase accumulator: 24 bits, f = inc * 100 MHz / 2^24 (~6 Hz steps).
---   Sine table:        1024 x 8 bits, full period, in block RAM (registered read).
---   Sweep:             every 2^SWEEP_BITS clocks inc grows (or shrinks) by
---                      inc / 4096, so the sweep is exponential: the same time
---                      is spent in each octave.
+--   Carrier: 32-bit phase accumulator, f = inc * 100 MHz / 2^32 (23 mHz
+--            steps); its top 10 bits address a 1024 x 8 sine table in
+--            block RAM (registered read).
+--   Tone:    a second 32-bit phase accumulator; its top 8 bits address a
+--            256-entry table that holds DEV_HZ * sin() directly as a
+--            tuning-word offset, so no multiplier is needed. The offset is
+--            added to the carrier's tuning word every clock.
 --
--- Default range 200 kHz .. 3.2 MHz (4 octaves): at the fastest timebase the
--- 640-sample screen (6.4 us) shows from 1.3 to 20 periods. With
--- SWEEP_BITS = 14 one sweep up takes ~1.9 s, so a full up/down cycle is ~3.7 s.
+-- Default: 26.5 MHz carrier, 1 kHz tone, +-2.5 kHz deviation (narrowband FM).
+-- 26.5 MHz is below 50 MHz, so at 100 MS/s it is a plain (if coarse: ~3.8
+-- samples per period) sine. The DAC is only updated at 25 MS/s, so there
+-- the carrier aliases to 1.5 MHz.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -20,9 +24,9 @@ use ieee.math_real.all;
 
 entity test_signal is
     generic (
-        SWEEP_BITS : positive := 14;         -- 2^14 clocks per sweep step = 164 us (>= 2)
-        INC_LO     : natural := 33554;       -- 200 kHz  (inc = f * 2^24 / 100 MHz)
-        INC_HI     : natural := 536871       -- 3.2 MHz
+        F_CARRIER_HZ : natural := 26_500_000;   -- < 50 MHz
+        F_TONE_HZ    : natural := 1_000;
+        DEV_HZ       : natural := 2_500         -- peak deviation, < 1 MHz
     );
     port (
         clk    : in  std_logic;
@@ -32,6 +36,14 @@ end entity;
 
 architecture rtl of test_signal is
     constant AMPL : real := 100.0;
+
+    -- tuning word = f * 2^32 / 100 MHz
+    function tw(f : real) return integer is
+    begin
+        return integer(round(f * 2.0**32 / 1.0e8));
+    end function;
+    constant CARRIER_INC : unsigned(31 downto 0) := to_unsigned(tw(real(F_CARRIER_HZ)), 32);
+    constant TONE_INC    : unsigned(31 downto 0) := to_unsigned(tw(real(F_TONE_HZ)), 32);
 
     type rom_t is array (0 to 1023) of unsigned(7 downto 0);
     function sine_table return rom_t is
@@ -44,50 +56,37 @@ architecture rtl of test_signal is
     end function;
     constant SINE : rom_t := sine_table;
 
-    -- inc with 8 fractional bits, so inc / 4096 does not round to 0
-    constant FRAC  : natural := 8;
-    constant LO    : unsigned(27 downto 0) := shift_left(to_unsigned(INC_LO, 28), FRAC);
-    constant HI    : unsigned(27 downto 0) := shift_left(to_unsigned(INC_HI, 28), FRAC);
+    -- deviation table: tuning-word offset DEV_HZ * sin(), 24-bit signed
+    type dev_t is array (0 to 255) of signed(23 downto 0);
+    function dev_table return dev_t is
+        variable t : dev_t;
+    begin
+        for i in t'range loop
+            t(i) := to_signed(integer(round(real(tw(real(DEV_HZ)))
+                                            * sin(MATH_2_PI * real(i) / 256.0))), 24);
+        end loop;
+        return t;
+    end function;
+    constant DEV : dev_t := dev_table;
 
-    signal phase    : unsigned(23 downto 0) := (others => '0');
-    signal inc      : unsigned(27 downto 0) := LO;
-    signal inc_up, inc_dn : unsigned(27 downto 0) := LO;
-    signal at_hi, at_lo   : std_logic := '0';
-    signal up       : std_logic := '1';
-    signal step_cnt : unsigned(SWEEP_BITS downto 0) := (others => '0');
-    signal step     : std_logic := '0';
-    signal samp     : unsigned(7 downto 0) := to_unsigned(128, 8);
+    signal tone_ph : unsigned(31 downto 0) := (others => '0');
+    signal dev_q, dev_r : signed(23 downto 0) := (others => '0');
+    signal inc     : unsigned(31 downto 0) := CARRIER_INC;
+    signal phase   : unsigned(31 downto 0) := (others => '0');
+    signal samp    : unsigned(7 downto 0) := to_unsigned(128, 8);
 begin
     process (clk)
     begin
         if rising_edge(clk) then
-            -- sweep. inc only changes once per step, so the next values and
-            -- the limit checks are computed a cycle ahead (shorter paths).
-            step_cnt <= ('0' & step_cnt(SWEEP_BITS - 1 downto 0)) + 1;
-            step     <= step_cnt(SWEEP_BITS);
-            inc_up   <= inc + shift_right(inc, 12);
-            inc_dn   <= inc - shift_right(inc, 12);
-            at_hi    <= '1' when inc >= HI else '0';
-            at_lo    <= '1' when inc <= LO else '0';
-            if step = '1' then
-                if up = '1' then
-                    if at_hi = '1' then
-                        up <= '0';
-                    else
-                        inc <= inc_up;
-                    end if;
-                else
-                    if at_lo = '1' then
-                        up <= '1';
-                    else
-                        inc <= inc_dn;
-                    end if;
-                end if;
-            end if;
+            -- modulation (each step registered: the tone changes slowly)
+            tone_ph <= tone_ph + TONE_INC;
+            dev_q   <= DEV(to_integer(tone_ph(31 downto 24)));   -- block RAM read
+            dev_r   <= dev_q;              -- keeps the RAM output off the adder path
+            inc     <= unsigned(signed(CARRIER_INC) + resize(dev_r, 32));
 
-            -- oscillator
-            phase  <= phase + inc(27 downto FRAC);
-            samp   <= SINE(to_integer(phase(23 downto 14)));
+            -- carrier
+            phase <= phase + inc;
+            samp  <= SINE(to_integer(phase(31 downto 22)));
         end if;
     end process;
     sample <= samp;

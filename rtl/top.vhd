@@ -7,7 +7,8 @@
 --
 -- Signal input: ADC08100 on the Olimex iCE40-ADC module (100 MS/s, 8 bit),
 -- plugged into the EVB's 34-pin bus. Set USE_ADC = 0 to use the internal test
--- waveform instead: a sine sweeping 200 kHz .. 3.2 MHz and back (test_signal.vhd).
+-- waveform instead: a 26.5 MHz sine, FM-modulated by a 1 kHz tone with
+-- +-2.5 kHz deviation (test_signal.vhd).
 -- The ADC pins are DDR inputs, captured on both clock edges; ADC_RISE selects
 -- which capture is used (0 = falling edge, the default; see adc_dac_bus.vhd).
 --
@@ -22,7 +23,8 @@
 --          (29.510 .. 29.700 MHz, then wraps; starts at 29.600 MHz), and
 --          one more every ~0.34 s while it stays down. The bar at the top
 --          left shows the channel: 1 block = 29.510 MHz, 10 = 29.600 MHz,
---          20 = 29.700 MHz.
+--          20 = 29.700 MHz. With USE_ADC = 0 the channels are 26.410 ..
+--          26.600 MHz instead, starting at the 26.500 MHz test signal.
 --   BUT2 : run / hold
 --   LED1 : on when the trace is locked to a real trigger (off = auto-trigger)
 --   LED2 : on while running
@@ -45,8 +47,7 @@ entity top is
         -- shortened by the testbench to keep simulations short
         BTN_LOCKOUT_BITS : positive := 18;   -- button debounce, 2^18 pixel clocks ~ 10 ms
         LONG_PRESS_BITS  : positive := 24;   -- BUT1 long press, 2^24 pixel clocks ~ 0.67 s
-        AUTO_BITS        : positive := 25;   -- auto-trigger after 2^25 sample clocks ~ 335 ms
-        SWEEP_BITS       : positive := 14    -- test sine sweep step every 2^14 clocks (3.7 s up/down)
+        AUTO_BITS        : positive := 25    -- auto-trigger after 2^25 sample clocks ~ 335 ms
     );
     port (
         CLK100MHz : in  std_logic;
@@ -71,10 +72,16 @@ architecture rtl of top is
     -- 29.700 MHz in 10 kHz steps, starting at the 29.600 MHz calling channel.
     -- 29.6 MHz is below 50 MHz, so it is tuned directly at 100 MS/s (with
     -- USE_DAC = 1 the ADC runs at 25 MS/s and the band aliases to 4.5 .. 4.7 MHz).
-    constant CH_FIRST_KHZ : natural := 29510;
+    -- With USE_ADC = 0 the same 20 channels sit around the 26.5 MHz test
+    -- signal instead: 26.410 .. 26.600 MHz, starting at 26.500 MHz.
+    function ch_first return natural is
+    begin
+        if USE_ADC = 0 then return 26410; else return 29510; end if;
+    end function;
+    constant CH_FIRST_KHZ : natural := ch_first;
     constant CH_STEP_KHZ  : natural := 10;
     constant N_CH         : natural := 20;
-    constant CH_START     : natural := 9;      -- 29.600 MHz
+    constant CH_START     : natural := 9;      -- 29.600 MHz (26.500 MHz with USE_ADC = 0)
     type inc_t is array (0 to N_CH - 1) of unsigned(31 downto 0);
     -- tuning word = f * 2^32 / 100 MHz (< 2^31 below 50 MHz)
     function lo_table return inc_t is
@@ -218,7 +225,7 @@ begin
             adc_clk => adc_clk, adc_oe_n => adc_oe_n, dac_clk => dac_clk,
             dac_data => test_sample, edge_rise => RISE, sample => adc_sample
         );
-    u_sig : entity work.test_signal generic map (SWEEP_BITS => SWEEP_BITS)
+    u_sig : entity work.test_signal
         port map (clk => s_clk, sample => test_sample);
     sample <= adc_sample when USE_ADC /= 0 else test_sample;
 

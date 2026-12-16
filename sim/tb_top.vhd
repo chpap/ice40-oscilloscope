@@ -57,8 +57,6 @@ architecture sim of tb_top is
     constant LOCKOUT : positive := 8;          -- 2^8 pixel clocks = 10.24 us
     constant LONG    : positive := 12;         -- 2^12 pixel clocks = 164 us long press
     constant AUTO    : positive := 16;         -- 2^16 sample clocks = 655 us
-    constant SWEEP   : positive := 8;          -- test sine: 2.56 us per sweep step,
-                                               -- 29 ms up + 29 ms down (~3.5 frames)
 
     -- part timing (datasheet typical / max values)
     constant T_ADC_OD : time := 6 ns;          -- ADC08100 output delay after CLK rise (5.9 typ)
@@ -131,7 +129,7 @@ begin
         generic map (
             USE_ADC => USE_ADC, USE_DAC => USE_DAC, USE_DEMOD => USE_DEMOD, ADC_RISE => ADC_RISE,
             BTN_LOCKOUT_BITS => LOCKOUT, LONG_PRESS_BITS => LONG,
-            AUTO_BITS => AUTO, SWEEP_BITS => SWEEP
+            AUTO_BITS => AUTO
         )
         port map (
             CLK100MHz => clk100, BUT1 => but1, BUT2 => but2, LED1 => led1, LED2 => led2,
