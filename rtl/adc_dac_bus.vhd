@@ -28,8 +28,15 @@
 --   capture    ^    ^                                   ADC sample: rising edge (edge_rise = 1)
 --                                                       or falling edge (default)
 --
--- so the ADC is read once per 25 MHz period (sample is held in between) and
--- the DAC is updated once per period. Bus drive and data are registered in the
+-- so in such a period the ADC is read once (sample is held in between) and
+-- the DAC is updated once.
+--
+-- The turnaround only happens in periods where a DAC update was asked for
+-- (dac_req, held until the next period starts). Tie dac_req to '1' for an
+-- update every period (ADC at 25 MS/s); pulse it for a slow DAC signal such
+-- as the 20 kS/s FM receiver output, and the ADC is read on every clock
+-- except in the 3 clocks of each turnaround, which repeat the last sample.
+-- Periods without a turnaround behave as USE_DAC = false. Bus drive and data are registered in the
 -- IO cells, so the FPGA starts driving half a cycle after the ADC buffer is
 -- switched off (1a vs 0b) and releases the bus half a cycle before it is
 -- switched back on (3a vs 3b). Data reaches the DAC ~15 ns before DAC_CLK
@@ -57,6 +64,7 @@ entity adc_dac_bus is
         adc_oe_n : out   std_logic;              -- to ADC buffer OE pin
         dac_clk  : out   std_logic;              -- to DAC_CLK pin
         dac_data : in    unsigned(7 downto 0);   -- value for the DAC (clk domain)
+        dac_req  : in    std_logic;              -- '1': write dac_data in the next 25 MHz period
         edge_rise : in   std_logic;              -- '1': use the rising-edge capture, '0': falling
         sample   : out   unsigned(7 downto 0)    -- ADC value, straight binary
     );
@@ -70,33 +78,42 @@ architecture rtl of adc_dac_bus is
     signal clk_pin, oe_pin, dclk_pin : std_logic;
     signal drive    : std_logic;
     signal started  : std_logic := '0';      -- ADC buffer has been off for a full cycle
+    signal pend     : std_logic := '0';      -- DAC update asked for, not yet started
+    signal turn     : std_logic := '0';      -- this 25 MHz period is a DAC turnaround
+    signal dac_on   : boolean;               -- USE_DAC and turn
     signal dout     : std_logic_vector(7 downto 0) := (others => '0');
     signal d_rise, d_fall : std_logic_vector(7 downto 0);   -- captures, both edges
     signal sample_r : unsigned(7 downto 0) := (others => '0');
 begin
     nphase <= phase + 1;
+    dac_on <= USE_DAC and turn = '1';
 
-    oe_n_0 <= '0' when not USE_DAC or nphase = 0 else '1';
-    oe_n_1 <= '0' when not USE_DAC or phase = 3  else '1';
-    dclk_0 <= '1' when USE_DAC and nphase = 3 else '0';
-    dclk_1 <= '1' when USE_DAC and (phase = 2 or phase = 3) else '0';
+    oe_n_0 <= '0' when not dac_on or nphase = 0 else '1';
+    oe_n_1 <= '0' when not dac_on or phase = 3  else '1';
+    dclk_0 <= '1' when dac_on and nphase = 3 else '0';
+    dclk_1 <= '1' when dac_on and (phase = 2 or phase = 3) else '0';
 
-    -- Value for the DAC, held through phases 1 and 2.
+    -- Value for the DAC, held through phases 1 and 2. turn changes only at
+    -- the start of a period (phase 3 -> 0), so it is steady through it.
     process (clk)
     begin
         if rising_edge(clk) then
             if nphase = 0 then
                 dout <= std_logic_vector(dac_data);
+                turn <= pend or dac_req;
+                pend <= '0';
+            elsif dac_req = '1' then
+                pend <= '1';
             end if;
             -- The IO registers power up as 0 (ADC buffer on), so do not
             -- drive the bus until one full turnaround has switched it off.
-            if phase = 3 then
+            if phase = 3 and turn = '1' then
                 started <= '1';
             end if;
         end if;
     end process;
     -- Bus drive enable for the next cycle (registered in the IO cell).
-    drive <= '1' when USE_DAC and started = '1' and (nphase = 1 or nphase = 2) else '0';
+    drive <= '1' when dac_on and started = '1' and (nphase = 1 or nphase = 2) else '0';
 
     -- ADC clock forwarding: high in the first half of clk, low in the second.
     u_clk_io : SB_IO
@@ -133,12 +150,13 @@ begin
                 D_IN_1        => d_fall(i)
             );
     end generate;
-    -- With the DAC on, only the captures in phase 0 see the ADC: the rising
-    -- edge at the start of phase 0 (0a) and the falling edge in its middle (0b).
+    -- In a turnaround period only the captures in phase 0 see the ADC: the
+    -- rising edge at the start of phase 0 (0a) and the falling edge in its
+    -- middle (0b).
     process (clk)
     begin
         if rising_edge(clk) then
-            if not USE_DAC or phase = 0 then
+            if not dac_on or phase = 0 then
                 if edge_rise = '1' then
                     sample_r <= unsigned(d_rise);
                 else

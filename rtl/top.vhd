@@ -28,9 +28,14 @@
 --   LED1 : on when the trace is locked to a real trigger (off = auto-trigger)
 --   LED2 : on while running
 --
--- Output: with USE_DAC = 1 the internal test waveform is also sent to the
--- Olimex iCE40-DAC (THS5641A), which shares D0..D7 with the ADC; the bus is
--- time-shared every 25 MHz period (see adc_dac_bus.vhd).
+-- Output: with USE_DAC = 1 the Olimex iCE40-DAC (THS5641A), which shares
+-- D0..D7 with the ADC, gets the FM receiver's output (USE_DEMOD = 1: one
+-- 8-bit value per 50 us, 128 = tuned frequency, the same as the trace) or
+-- the internal test waveform (USE_DEMOD = 0). The bus is turned around for
+-- one 25 MHz period per DAC write (see adc_dac_bus.vhd), so with the
+-- receiver the ADC still runs at 100 MS/s apart from 3 held samples in 5000;
+-- with the test waveform it is written every period and the ADC runs at
+-- 25 MS/s.
 --
 library ieee;
 use ieee.std_logic_1164.all;
@@ -69,8 +74,7 @@ end entity;
 architecture rtl of top is
     -- FM receiver channels: the 10 m FM segment (IARU Region 1), 29.510 ..
     -- 29.700 MHz in 10 kHz steps, starting at the 29.600 MHz calling channel.
-    -- 29.6 MHz is below 50 MHz, so it is tuned directly at 100 MS/s (with
-    -- USE_DAC = 1 the ADC runs at 25 MS/s and the band aliases to 4.5 .. 4.7 MHz).
+    -- 29.6 MHz is below 50 MHz, so it is tuned directly at 100 MS/s.
     constant CH_FIRST_KHZ : natural := 29510;
     constant CH_STEP_KHZ  : natural := 10;
     constant N_CH         : natural := 20;
@@ -112,6 +116,8 @@ architecture rtl of top is
     signal s_rst_sync : std_logic_vector(1 downto 0) := "11";
     signal s_rst      : std_logic;
     signal adc_sample, test_sample, sample : unsigned(7 downto 0);
+    signal dac_val    : unsigned(7 downto 0);   -- value for the DAC
+    signal dac_req    : std_logic;              -- DAC update request
     signal fi_s1, fi_s : unsigned(4 downto 0) := to_unsigned(CH_START, 5);
     signal lo_inc     : unsigned(31 downto 0) := (others => '0');
     signal demod      : unsigned(7 downto 0);
@@ -216,7 +222,7 @@ begin
         port map (
             clk => s_clk, phase => clk_div, bus_d => adc_d,
             adc_clk => adc_clk, adc_oe_n => adc_oe_n, dac_clk => dac_clk,
-            dac_data => test_sample, edge_rise => RISE, sample => adc_sample
+            dac_data => dac_val, dac_req => dac_req, edge_rise => RISE, sample => adc_sample
         );
     u_sig : entity work.test_signal
         port map (clk => s_clk, sample => test_sample);
@@ -240,9 +246,15 @@ begin
                       demod => demod, demod_en => demod_en);
         src    <= demod;
         src_en <= demod_en;
+        -- DAC: the receiver output, one bus turnaround per new value (20 kS/s)
+        dac_val <= demod;
+        dac_req <= demod_en;
     else generate
         src    <= sample;
         src_en <= '1';
+        -- DAC: the test waveform, updated every 25 MHz period
+        dac_val <= test_sample;
+        dac_req <= '1';
     end generate;
 
     -- Timebase: keep one sample in 2^timebase. timebase changes rarely, so a

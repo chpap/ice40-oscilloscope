@@ -3,7 +3,7 @@
 A VGA oscilloscope for the **Olimex iCE40HX8K-EVB** (iCE40HX8K-CT256) with the
 **iCE40-IO** add-on board providing the VGA connector and the **iCE40-ADC**
 module (TI ADC08100, 8 bit, 100 MS/s) as the input. The internal test waveform
-(a 29.6 MHz FM signal, see below) is also sent to an **iCE40-DAC** module (TI THS5641A) on the same bus. Output is 640x480 @ 60 Hz,
+An **iCE40-DAC** module (TI THS5641A) on the same bus outputs the FM receiver's demodulated signal (or, with `USE_DEMOD=0`, the internal test waveform, a 29.6 MHz FM signal, see below). Output is 640x480 @ 60 Hz,
 3 bits per colour.
 
 ## ADC08100 wiring
@@ -26,14 +26,26 @@ wrong bits on hardware, try the rising edge with `make ADC_RISE=1`.
 ## iCE40-DAC (THS5641A)
 
 The DAC shares D0..D7 with the ADC (bus pins 5..19). Its clock is bus pin 31
-(PIO3_13, ball E2) with the default CLK_E1 jumper. Every 25 MHz pixel period
-is split into four 100 MHz cycles: the ADC buffer is switched to High-Z, the
-FPGA drives a test-waveform sample, `dac_clk` rises in the middle of the
-driven window, and the bus goes back to the ADC. The ADC is therefore read at
-25 MS/s while the DAC is on (each sample is held for 4 clocks). The timing
-diagram is in `rtl/adc_dac_bus.vhd`. `make USE_DAC=0` leaves the DAC idle
-and reads the ADC at 100 MS/s. Cabling the DAC output to the ADC input shows
-the test waveform through both converters.
+(PIO3_13, ball E2) with the default CLK_E1 jumper. A DAC write takes one
+25 MHz pixel period, split into four 100 MHz cycles: the ADC buffer is
+switched to High-Z, the FPGA drives the value, `dac_clk` rises in the middle
+of the driven window, and the bus goes back to the ADC. The ADC sample is
+held for the other 3 cycles of that period. The timing diagram is in
+`rtl/adc_dac_bus.vhd`.
+
+What the DAC gets:
+
+- **FM receiver (`USE_DEMOD=1`, default):** the demodulated signal, the same
+  8-bit value as the trace (128 = on the channel, +-5 kHz deviation = full
+  scale), one write per new value at 20 kS/s. Only 3 ADC samples in 5000
+  are held, so the receiver still sees 100 MS/s. The output is a 20 kS/s
+  staircase: put a low-pass filter (about 5 kHz) and an amplifier after it
+  to listen.
+- **Plain scope (`USE_DEMOD=0`):** the internal test waveform, written every
+  period, so the ADC is read at 25 MS/s. Cabling the DAC output to the ADC
+  input shows the test waveform through both converters.
+
+`make USE_DAC=0` leaves the DAC idle and reads the ADC at 100 MS/s.
 
 ## FM receiver (10 m FM)
 
@@ -72,8 +84,9 @@ segment) and wraps back to 29.510. A bar at the top left shows the channel:
 29.6 MHz is below the 50 MHz Nyquist limit at 100 MS/s, so it is tuned
 directly.
 
-**Build it with `USE_DAC=0` for the radio.** With the DAC on, the ADC is read
-at 25 MS/s, and the band aliases to 4.5 to 4.7 MHz with a weaker image.
+**Audio out.** With `USE_DAC=1` (the default) the demodulated signal also
+goes to the iCE40-DAC (see above). This costs the receiver only 3 held ADC
+samples per 5000.
 
 **Front end.** An antenna needs a 10 m band-pass filter and gain in front
 of the iCE40-ADC; strong signals elsewhere in the 50 MHz bandwidth still
@@ -96,8 +109,8 @@ The generics `F_CARRIER_HZ`, `F_TONE_HZ` and `DEV_HZ` set the three values.
 `make USE_ADC=0` feeds it to the receiver, which starts on the same
 29.600 MHz channel, so the trace shows the 1 kHz tone at about +-64 steps. With `USE_DEMOD=0`
 the scope shows the carrier itself (about 3.4 samples per period). With
-`USE_DAC=1` it is also sent to the DAC, which is updated at 25 MS/s, so the
-DAC output is the carrier aliased to 4.6 MHz.
+`USE_DEMOD=0 USE_DAC=1` it is also sent to the DAC, which is then updated at
+25 MS/s, so the DAC output is the carrier aliased to 4.6 MHz.
 
 ## References
 
